@@ -9,7 +9,6 @@ const includedFiles = [
   'app.js',
   'background.js',
   'batch.js',
-  'handlebars.runtime.min-v4.7.7.js',
   'manifest.json',
   'options.html',
   'options.js',
@@ -23,7 +22,6 @@ const includedDirectories = [
   'icons',
   'jquery',
   'lib',
-  'templates',
 ]
 
 const crcTable = new Uint32Array(256)
@@ -182,10 +180,31 @@ function createZip(entries) {
 function main() {
   const files = getExtensionFiles()
   const manifest = validatePackageInputs(files)
-  const outputPath = path.join(distDir, `kamino-v${manifest.version}.zip`)
+  const isFirefox = process.argv.includes('--firefox')
+
+  if (isFirefox) {
+    manifest.background = {
+      scripts: ['lib/populateUrlMetadata.js', manifest.background.service_worker],
+    }
+    manifest.permissions = manifest.permissions.filter((permission) => permission !== 'background')
+    manifest.browser_specific_settings = {
+      gecko: {
+        id: 'kamino@gatewayapps.com',
+        strict_min_version: '140.0',
+        data_collection_permissions: {
+          required: ['authenticationInfo', 'browsingActivity', 'websiteContent', 'personalCommunications'],
+        },
+      },
+    }
+  }
+
+  const archiveName = isFirefox ? `kamino-firefox-v${manifest.version}.zip` : `kamino-v${manifest.version}.zip`
+  const outputPath = path.join(distDir, archiveName)
   const entries = files.map((file) => ({
     name: file,
-    data: fs.readFileSync(path.join(rootDir, file)),
+    data: isFirefox && file === 'manifest.json'
+      ? Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`)
+      : fs.readFileSync(path.join(rootDir, file)),
   }))
 
   fs.mkdirSync(distDir, { recursive: true })

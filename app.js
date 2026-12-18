@@ -55,12 +55,8 @@ function initializeExtension() {
   intervalIds.forEach(clearInterval)
   saveAppliedFilters({ currentRepo, githubOrigin, issueNumber, organization, url })
 
-  const kaminoButton = $(Handlebars.templates.button().replace(/(\r\n|\n|\r)/gm, ''))
-  const modalContext = {
-    confirmText:
-      'Are you sure you want to clone this issue to another repository? Choose whether to clone and close or clone and keep the original issue open.',
-  }
-  const modal = $(Handlebars.templates.modal(modalContext).replace(/(\r\n|\n|\r)/gm, ''))
+  const kaminoButton = $(kaminoTemplates.button)
+  const modal = $(kaminoTemplates.modal)
 
   let targetElement;
 

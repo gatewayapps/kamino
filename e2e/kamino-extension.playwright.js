@@ -7,7 +7,6 @@ const extensionPath = path.resolve(__dirname, '..')
 
 const contentScriptFiles = [
   'jquery/jquery-3.6.0.min.js',
-  'handlebars.runtime.min-v4.7.7.js',
   'template.js',
   'lib/populateUrlMetadata.js',
   'lib/createFilters.js',
@@ -131,6 +130,8 @@ async function launchExtension(testInfo) {
   const context = await chromium.launchPersistentContext(userDataDir, launchOptions)
   context.kaminoUserDataDir = userDataDir
 
+  const serviceWorker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'))
+  await serviceWorker.evaluate(() => chrome.runtime.getManifest().name)
   await installMocks(context)
 
   return context
@@ -140,17 +141,8 @@ async function openMockRepoPage(page, origin = githubOrigin) {
   await page.goto(`${origin}/gatewayapps/kamino`)
 }
 
-async function softNavigate(page, path, bodyHtml) {
-  await page.evaluate(
-    ({ bodyHtml, path }) => {
-      if (bodyHtml) {
-        document.body.innerHTML = bodyHtml
-      }
-
-      history.pushState({}, '', path)
-    },
-    { bodyHtml, path }
-  )
+async function softNavigate(page, path) {
+  await page.evaluate((path) => history.pushState({}, '', path), path)
 }
 
 async function injectKaminoContentScripts(context, targetUrl, files = contentScriptFiles) {
@@ -217,6 +209,21 @@ test.describe('Kamino extension smoke tests', () => {
     await expect(page.locator('.batchButton')).toHaveCount(0)
   })
 
+  test('opens Kamino settings from the issue sidebar', async ({}, testInfo) => {
+    context = await launchExtension(testInfo)
+    page = await context.newPage()
+
+    await page.goto(`${githubOrigin}/gatewayapps/kamino/issues/123`)
+    await page.bringToFront()
+    await injectKaminoContentScripts(context, page.url(), appContentScriptFiles)
+
+    await expect(page.locator('.kamino-heading')).toBeVisible()
+    const optionsPage = context.waitForEvent('page')
+    await page.locator('.kamino-heading').click()
+
+    await expect((await optionsPage).locator('#github-pat')).toBeVisible()
+  })
+
   test('does not render on non-github hosts with github-like issue paths', async ({}, testInfo) => {
     context = await launchExtension(testInfo)
     page = await context.newPage()
@@ -247,13 +254,15 @@ test.describe('Kamino extension smoke tests', () => {
 
   test('shows batch cloning on github enterprise issue lists', async ({}, testInfo) => {
     context = await launchExtension(testInfo)
+    await setExtensionStorage(context, { githubToken: 'token' })
     page = await context.newPage()
 
     await openMockRepoPage(page, enterpriseOrigin)
     await softNavigate(page, '/gatewayapps/kamino/issues?q=is%3Aclosed+is%3Aissue')
 
-    await expect(page.locator('.batchButton')).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Batch Clone' })).toBeEnabled()
+    await page.getByRole('button', { name: 'Batch Clone' }).click()
+    await expect(page.locator('#batchModal .repoDropdown option', { hasText: 'gatewayapps/target-repo' })).toHaveCount(1)
+    await expect(page.locator('#batchModal .batchIssuesContainer input')).toHaveCount(1)
   })
 
   test('preserves source markdown when source attribution and blockquotes are disabled', async ({}, testInfo) => {
@@ -262,7 +271,7 @@ test.describe('Kamino extension smoke tests', () => {
     await setExtensionStorage(context, {
       addBlockquote: false,
       cloneComments: false,
-      createTab: false,
+      createTab: true,
       disableCommentsOnOriginal: true,
       githubToken: 'token',
       mostUsed: ['gatewayapps/target-repo'],
@@ -294,11 +303,13 @@ test.describe('Kamino extension smoke tests', () => {
 
     await expect(page.locator('.quickClone[data-repo="gatewayapps/target-repo"]')).toBeVisible()
     await page.locator('.quickClone').click()
+    const clonedPage = context.waitForEvent('page')
     await page.locator('.cloneAndKeepOpen').click()
 
     const createIssuePayload = await createIssueRequest
 
     expect(createIssuePayload.body).toBe(sourceIssueBody)
+    await clonedPage
   })
 
   test('uses the enterprise api when cloning enterprise issues', async ({}, testInfo) => {

@@ -2,11 +2,13 @@
 
 [![All Contributors](https://img.shields.io/badge/all_contributors-15-orange.svg?style=flat-square)](#contributors)
 
-Kamino is a Chrome and Edge Extension that creates a button on GitHub issue pages. This button can be used to clone an issue to any other repository in which you, the user, are a contributor or member.
+Kamino is a browser extension for Chrome, Edge, and Firefox desktop. It adds a button to GitHub issue pages that lets you clone an issue to any other repository in which you are a contributor or member.
 
 ## How do I use it?
 
-In your Google Chrome browser, simply look for Kamino in the [Chrome Extensions store](https://chrome.google.com/webstore/category/extensions) and install it ([direct link](https://chrome.google.com/webstore/detail/kamino/ffdebockfdjileaojbbccofhgncmioaf/)). Once the extension is installed, go to `chrome://extensions` and click the `Options` link to enter your [GitHub Personal Access Token (PAT)](https://github.com/settings/tokens). When creating your PAT, make sure to check the following:
+For Chrome, install [Kamino from the Chrome Web Store](https://chrome.google.com/webstore/detail/kamino/ffdebockfdjileaojbbccofhgncmioaf/), then open its options from `chrome://extensions`. For Firefox desktop 140 or later, follow the [Firefox installation steps](#try-kamino-in-firefox) and find Kamino's settings under Extensions in `about:addons`.
+
+Create a [GitHub Personal Access Token (PAT)](https://github.com/settings/tokens) with the following scope:
 
 - `repo - all`
 
@@ -51,7 +53,7 @@ For those who require the ability to clone multiple issues all at once to a repo
 
 ### How does it work?
 
-Kamino leverages the GitHub API to gather information about the issue you are on. Kamino is a chrome extension utilizing content scripts to create a button on specific web pages, specifically GitHub issue pages.
+Kamino uses content scripts to add a button to GitHub issue pages and the GitHub API to fetch and clone issues.
 
 ### Wait a minute, something's not working! Or I'd like to leave feedback
 
@@ -59,7 +61,7 @@ If you find an issue, feel free to create an issue here. If you think of a way K
 
 ### Privacy stuff
 
-Outside of the use of your Personal Access Token used by Kamino to perform its core function, we do not have the ability to view or retrieve your token. We do not transmit any information stored by Kamino and it is all stored via the `chrome.storage` object provided by Google in the development of Chrome extensions. We do not collect or track any personal information such as addresses, IP address, name, emails, credit card numbers, etc... Any analytics package that may be installed will only be used to track number of uses as well as the way Kamino is being used. Any analytics package will NOT store or track repo names, tokens, issue numbers or names or anything else related to the GitHub data used by Kamino.
+Kamino stores your token and preferences in the browser's extension storage, which can sync across devices if you enable browser sync. Kamino sends your token to the GitHub API or your GitHub Enterprise Server to authenticate requests. When you clone an issue, Kamino sends the issue details and any comments you choose to copy to the destination repository through that API. Kamino has no telemetry or developer-operated server.
 
 ## Release automation
 
@@ -81,6 +83,12 @@ yarn test:e2e
 ```
 
 The Playwright suite loads Kamino as an unpacked Chromium extension and uses mocked GitHub pages/API responses.
+
+### Try Kamino in Firefox
+
+Run `yarn build:firefox` to create `dist/kamino-firefox-v<manifest version>.zip`. In Firefox, open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and select the ZIP. The add-on stays installed until Firefox restarts. [Mozilla's temporary installation guide](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
+
+For permanent installation, submit the Firefox ZIP to Mozilla Add-ons for signing. [Mozilla's publishing guide](https://extensionworkshop.com/documentation/publish/submitting-an-add-on/)
 
 ### Package the extension
 
