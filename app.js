@@ -1,23 +1,21 @@
-var token = ''
-var repoList = []
-var intervalIds = []
-var githubApiUrl = 'https://api.github.com/'
+var token
+var repoList = repoList ?? []
+var githubApiUrl = githubApiUrl ?? 'https://api.github.com/'
+var issueInitializationTimeout
+var initializedIssuePath
 
-$(window).on('unload', () => {
-  intervalIds.forEach(clearInterval)
-  return
-})
-
-// don't try to re initialize the extension if there's a token in memory
-if (token === '') {
-  intervalIds.push(
-    setInterval(() => {
-      initializeExtension()
-    }, 1000)
-  )
+// History navigation can inject this script again in the same document.
+if (
+  issueInitializationTimeout === undefined &&
+  (initializedIssuePath !== document.location.pathname || !$('.kaminoButton').length) &&
+  isIssueDetailUrl(populateUrlMetadata(document.location.href))
+) {
+  issueInitializationTimeout = setTimeout(initializeExtension, 1000)
 }
 
 function initializeExtension() {
+  issueInitializationTimeout = undefined
+
   const {
     currentRepo,
     error,
@@ -48,11 +46,9 @@ function initializeExtension() {
     $('.kaminoButton').length > 0 ||
     $('.batchButton').length > 0
   ) {
-    intervalIds.forEach(clearInterval)
     return
   }
 
-  intervalIds.forEach(clearInterval)
   saveAppliedFilters({ currentRepo, githubOrigin, issueNumber, organization, url })
 
   const kaminoButton = $(kaminoTemplates.button)
@@ -71,6 +67,7 @@ function initializeExtension() {
 
   $(kaminoButton).insertBefore(targetElement)
   $(modal).insertBefore(targetElement)
+  initializedIssuePath = document.location.pathname
 
   const kaminoButtonExists = $('.kaminoButton').length > 0
   $('.btn-group').removeClass('open')
@@ -212,7 +209,7 @@ async function loadRepos() {
     chrome.runtime.sendMessage({ action: 'goToOptions' }, () => {})
   })
 
-  if (token === '') {
+  if (!token) {
     console.warn(
       'disabling button because there is no Personal Access Token for authentication with GitHub. Please check your Kamino settings to make sure there is a stored Access Token'
     )
