@@ -25,9 +25,11 @@ jobs:
         run: yarn playwright install --with-deps chromium
       - name: Extension Smoke Tests
         run: xvfb-run --auto-servernum yarn test:e2e
-      - name: Package Extension
-        run: yarn build
-      - name: Upload Extension Package
+      - name: Package Extensions
+        run: |
+          yarn build
+          yarn build:firefox
+      - name: Upload Extension Packages
         uses: actions/upload-artifact@v4
         with:
           name: kamino-extension

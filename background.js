@@ -2,12 +2,7 @@ if (typeof importScripts === 'function') {
   importScripts('lib/populateUrlMetadata.js')
 }
 
-async function getCurrentTab() {
-  let queryOptions = { active: true, lastFocusedWindow: true }
-  // `tab` will either be a `tabs.Tab` instance or `undefined`.
-  let [tab] = await chrome.tabs.query(queryOptions)
-  return tab
-}
+const backgroundApi = globalThis.browser ?? globalThis.chrome
 
 function canRunKaminoOnUrl(url) {
   if (!url) {
@@ -17,21 +12,16 @@ function canRunKaminoOnUrl(url) {
   return !populateUrlMetadata(url).error
 }
 
-function getGithubOrigin(request) {
-  return request.githubOrigin || 'https://github.com'
-}
-
 // used when Github uses push state.
-chrome.webNavigation.onHistoryStateUpdated.addListener(async (details) => {
+backgroundApi.webNavigation.onHistoryStateUpdated.addListener(async (details) => {
   if (details.frameId !== 0 || !canRunKaminoOnUrl(details.url)) {
     return
   }
 
   try {
-    chrome.scripting.executeScript({
+    await backgroundApi.scripting.executeScript({
       files: [
         'jquery/jquery-3.6.0.min.js',
-        'handlebars.runtime.min-v4.7.7.js',
         'template.js',
         'lib/populateUrlMetadata.js',
         'lib/createFilters.js',
@@ -43,7 +33,7 @@ chrome.webNavigation.onHistoryStateUpdated.addListener(async (details) => {
       ],
       target: { tabId: details.tabId },
     })
-    chrome.scripting.insertCSS({ files: ['./css/style.css'], target: { tabId: details.tabId } })
+    await backgroundApi.scripting.insertCSS({ files: ['css/style.css'], target: { tabId: details.tabId } })
   } catch (ex) {
     console.error(ex)
   }
@@ -57,62 +47,50 @@ chrome.runtime.onInstalled.addListener((details) => {
   }
 })
 
-chrome.runtime.onMessage.addListener((request) => {
-  if (request.action && request.action === 'goToOptions') {
-    chrome.tabs.create({ url: `chrome-extension://${chrome.runtime.id}/options.html`, selected: true })
-  } else {
-    const githubOrigin = getGithubOrigin(request)
+async function finishCloning(request, sourceTab) {
+  const githubOrigin = request.githubOrigin || 'https://github.com'
+  const { goToList, createTab, filters } = await backgroundApi.storage.sync.get({
+    goToList: false,
+    createTab: true,
+    filters: [],
+  })
+  const returnToSource = goToList && sourceTab?.id !== undefined
 
-    chrome.storage.sync.get(
-      {
-        goToList: false,
-        createTab: true,
-        filters: '',
-      },
-      async (item) => {
-        if (item.goToList) {
-          const tabQuery = { currentWindow: true, active: true }
-          const tabs = await chrome.tabs.query(tabQuery)
-          const filterList = typeof item.filters === 'string' ? [] : item.filters
-
-          var f = filterList.filter((i) => {
-            return (
-              (i.githubOrigin || 'https://github.com') === githubOrigin &&
-              i.organization === request.organization &&
-              i.currentRepo === request.oldRepo
-            )
-          })
-
-          var filter = {
-            filter: '',
-          }
-          if (f && f.length > 0) {
-            filter = f[0]
-          }
-
-          setTimeout(async () => {
-            if (item.createTab) {
-              await chrome.tabs.create({
-                url: `${githubOrigin}/${request.repo}/issues/${request.issueNumber}`,
-                selected: false,
-              })
-            }
-            await chrome.tabs.update(tabs[0].id, {
-              url: `${githubOrigin}/${request.organization}/${request.oldRepo}${filter.filter}`,
-              selected: true,
-            })
-          }, 1000)
-        } else {
-          if (item.createTab) {
-            setTimeout(async () => {
-              await chrome.tabs.create({
-                url: `${githubOrigin}/${request.repo}/issues/${request.issueNumber}`,
-                selected: true,
-              })
-            }, 1000)
-          }
-        }
-      }
-    )
+  if (!returnToSource && !createTab) {
+    return
   }
+
+  await new Promise((resolve) => setTimeout(resolve, 1000))
+
+  if (createTab) {
+    await backgroundApi.tabs.create({
+      url: `${githubOrigin}/${request.repo}/issues/${request.issueNumber}`,
+      active: !returnToSource,
+    })
+  }
+
+  if (returnToSource) {
+    const filter = Array.isArray(filters) && filters.find((item) => {
+      return (
+        (item.githubOrigin || 'https://github.com') === githubOrigin &&
+        item.organization === request.organization &&
+        item.currentRepo === request.oldRepo
+      )
+    })
+
+    await backgroundApi.tabs.update(sourceTab.id, {
+      url: `${githubOrigin}/${request.organization}/${request.oldRepo}${filter?.filter || ''}`,
+      active: true,
+    })
+  }
+}
+
+backgroundApi.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  const action =
+    request.action === 'goToOptions'
+      ? backgroundApi.tabs.create({ url: backgroundApi.runtime.getURL('options.html') })
+      : finishCloning(request, sender.tab)
+
+  action.catch((error) => console.error(error)).finally(() => sendResponse())
+  return true
 })

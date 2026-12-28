@@ -23,8 +23,8 @@ function initializeBatchExtension() {
     return
   }
 
-  const newBtn = $(Handlebars.templates.batchButton().replace(/(\r\n|\n|\r)/gm, ''))
-  const popup = $(Handlebars.templates.batchModal().replace(/(\r\n|\n|\r)/gm, ''))
+  const newBtn = $(kaminoTemplates.batchButton)
+  const popup = $(kaminoTemplates.batchModal)
   const urlObj = populateUrlMetadata(document.location.href)
 
   if (urlObj.error || !isIssueListUrl(urlObj)) {
@@ -56,7 +56,7 @@ function initializeBatchExtension() {
     (item) => {
       batchToken = item.githubToken
       loadIssues(urlObj)
-      loadRepos()
+      loadBatchRepos()
     },
   )
 
@@ -66,7 +66,7 @@ function initializeBatchExtension() {
     for (var item of $('.batchIssuesContainer > div > input:checked')) {
       const issueNumber = $(item).attr('id')
       updateMessageText(`Cloning issue #${issueNumber}`)
-      await getGithubIssue(repoName, issueNumber, true)
+      await getBatchGithubIssue(repoName, issueNumber, true)
     }
     updateMessageText('Done!')
   })
@@ -77,7 +77,7 @@ function initializeBatchExtension() {
     for (var item of $('.batchIssuesContainer > div > input:checked')) {
       const issueNumber = $(item).attr('id')
       updateMessageText(`Cloning issue #${issueNumber}`)
-      await getGithubIssue(repoName, issueNumber, false)
+      await getBatchGithubIssue(repoName, issueNumber, false)
     }
     updateMessageText('Done!')
   })
@@ -119,7 +119,7 @@ function updateMessageText(message) {
 }
 
 function getIssues(url) {
-  return ajaxRequest('GET', '', url).then((issues) => {
+  return batchAjaxRequest('GET', '', url).then((issues) => {
     issueList = issueList.concat(issues.data)
     // are there more issues?
     var linkstring = issues.header.getResponseHeader('Link')
@@ -154,8 +154,8 @@ function getIssues(url) {
   })
 }
 
-function getRepos(url) {
-  return ajaxRequest('GET', '', url).then((repos) => {
+function getBatchRepos(url) {
+  return batchAjaxRequest('GET', '', url).then((repos) => {
     batchRepoList = batchRepoList.concat(repos.data)
     // does the user have more repos
     var linkstring = repos.header.getResponseHeader('Link')
@@ -169,15 +169,15 @@ function getRepos(url) {
         }
       })
 
-      compileRepositoryList(repos.data)
+      compileBatchRepositoryList(repos.data)
 
       if (nextLink) {
-        return getRepos(nextLink)
+        return getBatchRepos(nextLink)
       } else {
         return null
       }
     } else {
-      compileRepositoryList(repos.data)
+      compileBatchRepositoryList(repos.data)
       return null
     }
   })
@@ -187,13 +187,13 @@ function loadIssues(urlObj) {
   getIssues(`${batchGithubApiUrl}repos/${urlObj.organization}/${urlObj.currentRepo}/issues?per_page=100`).then(() => {})
 }
 
-function loadRepos() {
+function loadBatchRepos() {
   // wire up search value change events
   var lastValue = ''
   $('.repoSearch').on('change keyup paste mouseup', function () {
     if ($(this).val() != lastValue) {
       lastValue = $(this).val()
-      searchRepositories(lastValue)
+      searchBatchRepositories(lastValue)
     }
   })
 
@@ -214,10 +214,10 @@ function loadRepos() {
   $('.repoDropdown').append('<option class="dropdown-header dropdown-header-used" disabled>Last Used</option>')
   $('.repoDropdown').append('<option class="dropdown-header dropdown-header-rest" disabled>The Rest</option>')
 
-  getRepos(`${batchGithubApiUrl}user/repos?per_page=100`).then(() => {})
+  getBatchRepos(`${batchGithubApiUrl}user/repos?per_page=100`).then(() => {})
 }
 
-function compileRepositoryList(list, searchTerm) {
+function compileBatchRepositoryList(list, searchTerm) {
   chrome.storage.sync.get(
     {
       mostUsed: [],
@@ -243,7 +243,7 @@ function compileRepositoryList(list, searchTerm) {
         }
 
         mostUsed.forEach((repoFull) => {
-          addRepoToList(repoFull, 'used')
+          addBatchRepoToList(repoFull, 'used')
 
           // remove the item from the main repos list
           list = list.filter((i) => {
@@ -262,13 +262,13 @@ function compileRepositoryList(list, searchTerm) {
       }
 
       list.forEach((repo) => {
-        addRepoToList(repo.full_name)
+        addBatchRepoToList(repo.full_name)
       })
     },
   )
 }
 
-function searchRepositories(searchTerm) {
+function searchBatchRepositories(searchTerm) {
   // first look for any already loaded values in the repo dropdown
   var matches = batchRepoList.filter((item, index) => {
     return item.full_name.indexOf(searchTerm) > -1
@@ -280,10 +280,10 @@ function searchRepositories(searchTerm) {
   $('.dropdown-header-used').removeClass('active')
   $('.dropdown-header-rest').removeClass('active')
 
-  compileRepositoryList(matches, searchTerm)
+  compileBatchRepositoryList(matches, searchTerm)
 }
 
-async function getGithubIssue(destinationRepo, sourceIssueNumber, closeOriginal) {
+async function getBatchGithubIssue(destinationRepo, sourceIssueNumber, closeOriginal) {
   const { currentRepo, error, githubApiUrl: currentGithubApiUrl, organization } = populateUrlMetadata(
     document.location.href
   )
@@ -298,9 +298,9 @@ async function getGithubIssue(destinationRepo, sourceIssueNumber, closeOriginal)
 
   // Make the assumption that if users are using Kamino, then enable issues for the repo.
   // Otherwise Kamino will not function
-  await ajaxRequest('PATCH', { has_issues: true, name: repoName }, `${batchGithubApiUrl}repos/${destinationRepo}`)
+  await batchAjaxRequest('PATCH', { has_issues: true, name: repoName }, `${batchGithubApiUrl}repos/${destinationRepo}`)
 
-  const issue = await ajaxRequest(
+  const issue = await batchAjaxRequest(
     'GET',
     '',
     `${batchGithubApiUrl}repos/${organization}/${currentRepo}/issues/${sourceIssueNumber}`,
@@ -308,7 +308,7 @@ async function getGithubIssue(destinationRepo, sourceIssueNumber, closeOriginal)
 
   updateMessageText(`Creating issue #${sourceIssueNumber} at ${destinationRepo}`)
 
-  await createGithubIssue(destinationRepo, issue.data, closeOriginal)
+  await createBatchGithubIssue(destinationRepo, issue.data, closeOriginal)
 }
 
 function getBatchSyncStorage(defaults) {
@@ -317,11 +317,11 @@ function getBatchSyncStorage(defaults) {
   })
 }
 
-function getDatePart(timestamp) {
+function getBatchDatePart(timestamp) {
   return timestamp ? timestamp.split('T')[0] : ''
 }
 
-function formatClonedBody(body, options) {
+function formatBatchClonedBody(body, options) {
   if (!body) {
     return ''
   }
@@ -343,28 +343,28 @@ function applyBatchCloneTextOptions(text, options) {
   return updatedText
 }
 
-function createClonedIssueBody(oldIssue, sourceIssueReference, options) {
-  const clonedBody = formatClonedBody(oldIssue.body, options)
+function createBatchClonedIssueBody(oldIssue, sourceIssueReference, options) {
+  const clonedBody = formatBatchClonedBody(oldIssue.body, options)
 
   if (!options.addBlockquote) {
     return applyBatchCloneTextOptions(clonedBody, options)
   }
 
-  const createdAt = getDatePart(oldIssue.created_at)
+  const createdAt = getBatchDatePart(oldIssue.created_at)
   const attribution = `**[<img src="https://avatars.githubusercontent.com/u/${oldIssue.user.id}?s=17&v=4" width="17" height="17"> ${oldIssue.user.login}](${oldIssue.user.html_url})** cloned issue [${sourceIssueReference}](${oldIssue.html_url}) on ${createdAt}:`
   const newIssueBody = `${attribution}${clonedBody ? ` \n\n${clonedBody}` : ''}`
 
   return applyBatchCloneTextOptions(newIssueBody, options)
 }
 
-function createClonedCommentBody(comment, options) {
-  const clonedBody = formatClonedBody(comment.body, options)
+function createBatchClonedCommentBody(comment, options) {
+  const clonedBody = formatBatchClonedBody(comment.body, options)
 
   if (!options.addBlockquote) {
     return applyBatchCloneTextOptions(clonedBody, options)
   }
 
-  const createdAt = getDatePart(comment.created_at)
+  const createdAt = getBatchDatePart(comment.created_at)
   const attribution = `**[<img src="https://avatars.githubusercontent.com/u/${comment.user.id}?s=17&v=4" width="17" height="17"> ${comment.user.login}](${comment.user.html_url})** commented [on ${createdAt}](${comment.html_url}):`
   const newCommentBody = `${attribution}${clonedBody ? ` \n\n${clonedBody}` : ''}`
 
@@ -372,7 +372,7 @@ function createClonedCommentBody(comment, options) {
 }
 
 // create the cloned GitHub issue
-async function createGithubIssue(repo, oldIssue, closeOriginal) {
+async function createBatchGithubIssue(repo, oldIssue, closeOriginal) {
   const { currentRepo, error, githubApiUrl: currentGithubApiUrl, organization } = populateUrlMetadata(
     document.location.href
   )
@@ -391,23 +391,23 @@ async function createGithubIssue(repo, oldIssue, closeOriginal) {
 
   const newIssue = {
     title: oldIssue.title,
-    body: createClonedIssueBody(oldIssue, `${organization}/${currentRepo}#${oldIssue.number}`, options),
+    body: createBatchClonedIssueBody(oldIssue, `${organization}/${currentRepo}#${oldIssue.number}`, options),
     labels: oldIssue.labels,
   }
-  const response = await ajaxRequest('POST', newIssue, `${batchGithubApiUrl}repos/${repo}/issues`)
+  const response = await batchAjaxRequest('POST', newIssue, `${batchGithubApiUrl}repos/${repo}/issues`)
 
-  await cloneOldIssueComments(
+  await cloneBatchIssueComments(
     response.data.number,
     repo,
     `${batchGithubApiUrl}repos/${organization}/${currentRepo}/issues/${oldIssue.number}/comments?per_page=100`,
   )
 
-  await commentOnIssue(repo, oldIssue, response.data, closeOriginal)
+  await commentOnBatchIssue(repo, oldIssue, response.data, closeOriginal)
 
   return response
 }
 
-async function cloneOldIssueComments(newIssue, repo, url) {
+async function cloneBatchIssueComments(newIssue, repo, url) {
   const options = await getBatchSyncStorage({
     addBlockquote: true,
     cloneComments: false,
@@ -419,7 +419,7 @@ async function cloneOldIssueComments(newIssue, repo, url) {
     return null
   }
 
-  const comments = await ajaxRequest('GET', '', url)
+  const comments = await batchAjaxRequest('GET', '', url)
 
   if (!comments || !comments.data || comments.data.length === 0) {
     return comments
@@ -427,16 +427,16 @@ async function cloneOldIssueComments(newIssue, repo, url) {
 
   for (const current of comments.data) {
     const comment = {
-      body: createClonedCommentBody(current, options),
+      body: createBatchClonedCommentBody(current, options),
     }
 
-    await ajaxRequest('POST', comment, `${batchGithubApiUrl}repos/${repo}/issues/${newIssue}/comments`)
+    await batchAjaxRequest('POST', comment, `${batchGithubApiUrl}repos/${repo}/issues/${newIssue}/comments`)
   }
 
   return comments
 }
 
-async function closeGithubIssue(oldIssue) {
+async function closeBatchGithubIssue(oldIssue) {
   const issueToClose = {
     state: 'closed',
   }
@@ -450,7 +450,7 @@ async function closeGithubIssue(oldIssue) {
   batchGithubApiUrl = urlObj.githubApiUrl
 
   updateMessageText(`Closing issue #${oldIssue.number}`)
-  await ajaxRequest(
+  await batchAjaxRequest(
     'PATCH',
     issueToClose,
     `${batchGithubApiUrl}repos/${urlObj.organization}/${urlObj.currentRepo}/issues/${oldIssue.number}`,
@@ -458,7 +458,7 @@ async function closeGithubIssue(oldIssue) {
   updateMessageText(`Issue #${oldIssue.number} closed`)
 }
 
-async function commentOnIssue(repo, oldIssue, newIssue, closeOriginal) {
+async function commentOnBatchIssue(repo, oldIssue, newIssue, closeOriginal) {
   const urlObj = populateUrlMetadata(document.location.href)
 
   if (urlObj.error) {
@@ -479,7 +479,7 @@ async function commentOnIssue(repo, oldIssue, newIssue, closeOriginal) {
   })
 
   if (!item.disableCommentsOnOriginal) {
-    await ajaxRequest(
+    await batchAjaxRequest(
       'POST',
       comment,
       `${batchGithubApiUrl}repos/${urlObj.organization}/${urlObj.currentRepo}/issues/${oldIssue.number}/comments`,
@@ -487,11 +487,11 @@ async function commentOnIssue(repo, oldIssue, newIssue, closeOriginal) {
   }
 
   if (closeOriginal) {
-    await closeGithubIssue(oldIssue)
+    await closeBatchGithubIssue(oldIssue)
   }
 }
 
-function ajaxRequest(type, data, url) {
+function batchAjaxRequest(type, data, url) {
   return new Promise((resolve, reject) => {
     chrome.storage.sync.get(
       {
@@ -528,7 +528,7 @@ function addIssueToList(issueTitle, issueNumber) {
   )
 }
 
-function addRepoToList(repoFullName, section) {
+function addBatchRepoToList(repoFullName, section) {
   // add the repo to the list
   const periodReplace = repoFullName.replace(/\./g, '_').replace(/\//g, '_')
 

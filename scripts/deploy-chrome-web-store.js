@@ -6,6 +6,7 @@ const manifest = require(path.join(rootDir, 'manifest.json'))
 
 const tokenUrl = 'https://oauth2.googleapis.com/token'
 const apiBaseUrl = 'https://chromewebstore.googleapis.com'
+const allowedOrigins = new Set([new URL(tokenUrl).origin, apiBaseUrl])
 
 function stripQuotes(value) {
   const trimmed = value.trim()
@@ -154,15 +155,20 @@ async function readJsonResponse(response) {
 }
 
 async function requestJson(url, options) {
-  const response = await fetch(url, options)
-  const body = await readJsonResponse(response)
+  const target = new URL(url)
+  if (allowedOrigins.has(target.origin)) {
+    const response = await fetch(target, { ...options, redirect: 'error' })
+    const body = await readJsonResponse(response)
 
-  if (!response.ok) {
-    const details = JSON.stringify(body, null, 2)
-    throw new Error(`${response.status} ${response.statusText}\n${details}`)
+    if (!response.ok) {
+      const details = JSON.stringify(body, null, 2)
+      throw new Error(`${response.status} ${response.statusText}\n${details}`)
+    }
+
+    return body
   }
 
-  return body
+  throw new Error('Chrome Web Store request has an unapproved origin')
 }
 
 async function getAccessToken(config) {
@@ -185,8 +191,16 @@ async function getAccessToken(config) {
   return response.access_token
 }
 
+function getItemPath({ publisherId, extensionId }) {
+  if (publisherId === '.' || publisherId === '..') {
+    throw new Error('Invalid Chrome Web Store publisher ID')
+  }
+
+  return `publishers/${encodeURIComponent(publisherId)}/items/${encodeURIComponent(extensionId)}`
+}
+
 async function uploadPackage({ accessToken, config, zipPath }) {
-  const uploadUrl = `${apiBaseUrl}/upload/v2/publishers/${config.publisherId}/items/${config.extensionId}:upload`
+  const uploadUrl = `${apiBaseUrl}/upload/v2/${getItemPath(config)}:upload`
   const zipBuffer = fs.readFileSync(zipPath)
 
   return requestJson(uploadUrl, {
@@ -200,7 +214,7 @@ async function uploadPackage({ accessToken, config, zipPath }) {
 }
 
 async function fetchStatus({ accessToken, config }) {
-  const statusUrl = `${apiBaseUrl}/v2/publishers/${config.publisherId}/items/${config.extensionId}:fetchStatus`
+  const statusUrl = `${apiBaseUrl}/v2/${getItemPath(config)}:fetchStatus`
 
   return requestJson(statusUrl, {
     headers: {
@@ -229,7 +243,7 @@ async function waitForUpload({ accessToken, config }) {
 }
 
 async function publishPackage({ accessToken, config, options }) {
-  const publishUrl = `${apiBaseUrl}/v2/publishers/${config.publisherId}/items/${config.extensionId}:publish`
+  const publishUrl = `${apiBaseUrl}/v2/${getItemPath(config)}:publish`
   const body = {}
 
   if (options.staged) {
