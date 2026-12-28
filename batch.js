@@ -1,37 +1,27 @@
-var batchToken = ''
-var issueList = []
-var batchRepoList = []
-var batchIntervalIds = []
-var batchGithubApiUrl = 'https://api.github.com/'
+var batchRepoList = batchRepoList ?? []
+var batchInitializationInterval
+var batchIssueLoad
 
-$(window).on('unload', () => {
-  batchIntervalIds.forEach(clearInterval)
-  return
-})
-
-// don't try to re initialize the extension if there's a token in memory
-if (batchToken === '') {
-  batchIntervalIds.push(
-    setInterval(() => {
-      initializeBatchExtension()
-    }, 1000),
-  )
+// History navigation can inject this script again in the same document.
+if (batchInitializationInterval === undefined) {
+  batchInitializationInterval = setInterval(initializeBatchExtension, 1000)
+  window.addEventListener('unload', () => clearInterval(batchInitializationInterval))
 }
 
 function initializeBatchExtension() {
+  if (batchIssueLoad && batchIssueLoad.url !== document.location.href) {
+    closeBatchModal()
+  }
+
   if ($('.kaminoButton').length > 0 || $('.batchButton').length > 0) {
     return
   }
 
-  const newBtn = $(kaminoTemplates.batchButton)
-  const popup = $(kaminoTemplates.batchModal)
   const urlObj = populateUrlMetadata(document.location.href)
 
   if (urlObj.error || !isIssueListUrl(urlObj)) {
     return
   }
-
-  batchGithubApiUrl = urlObj.githubApiUrl
 
   const mountTarget = getBatchMountTarget()
 
@@ -39,56 +29,59 @@ function initializeBatchExtension() {
     return
   }
 
+  closeBatchModal()
   $('#batchModal').remove()
 
-  // append button and modal to DOM
-  $(newBtn).insertBefore(mountTarget)
-  $(popup).insertBefore(mountTarget)
+  const newBtn = $(kaminoTemplates.batchButton).insertBefore(mountTarget)
+  const popup = $(kaminoTemplates.batchModal).insertBefore(mountTarget)
+  const cloneButtons = popup.find('.cloneAndClose, .cloneAndKeepOpen')
 
-  $(newBtn).click(() => {
-    openBatchModal()
+  newBtn.click(() => openBatchModal(popup))
+
+  chrome.storage.sync.get({ githubToken: '' }, ({ githubToken }) => {
+    loadBatchRepos(urlObj.githubApiUrl, githubToken)
   })
 
-  chrome.storage.sync.get(
-    {
-      githubToken: '',
-    },
-    (item) => {
-      batchToken = item.githubToken
-      loadIssues(urlObj)
-      loadBatchRepos()
-    },
-  )
-
-  $('.cloneAndClose').on('click', async () => {
-    const repoName = $('.repoDropdown option:selected').text()
-
-    for (var item of $('.batchIssuesContainer > div > input:checked')) {
-      const issueNumber = $(item).attr('id')
-      updateMessageText(`Cloning issue #${issueNumber}`)
-      await getBatchGithubIssue(repoName, issueNumber, true)
+  cloneButtons.on('click', async (event) => {
+    const load = batchIssueLoad
+    if (load?.url !== document.location.href) {
+      return
     }
-    updateMessageText('Done!')
-  })
 
-  $('.cloneAndKeepOpen').on('click', async () => {
-    const repoName = $('.repoDropdown option:selected').text()
-
-    for (var item of $('.batchIssuesContainer > div > input:checked')) {
-      const issueNumber = $(item).attr('id')
-      updateMessageText(`Cloning issue #${issueNumber}`)
-      await getBatchGithubIssue(repoName, issueNumber, false)
+    const repoName = popup.find('.repoDropdown option:selected').text()
+    // GitHub displays newly created issues newest first in the destination.
+    const selected = popup.find('.batchIssuesContainer input:checked').get().reverse()
+    if (!repoName || selected.length === 0) {
+      return
     }
-    updateMessageText('Done!')
+
+    const closeOriginal = $(event.currentTarget).hasClass('cloneAndClose')
+    const source = populateUrlMetadata(load.url)
+    const status = popup.find('.message')
+    const updateStatus = (message) => {
+      if (batchIssueLoad === load) {
+        status.text(message)
+      }
+    }
+    cloneButtons.prop('disabled', true)
+
+    try {
+      for (const issue of selected) {
+        updateStatus(`Cloning issue #${issue.value}…`)
+        await getBatchGithubIssue(repoName, issue.value, closeOriginal, source, updateStatus)
+      }
+      updateStatus('Done!')
+    } catch (error) {
+      updateStatus('Batch cloning stopped. Check the destination for issues already cloned.')
+      console.error('Kamino could not complete the batch clone.', error)
+    } finally {
+      if (batchIssueLoad === load) {
+        cloneButtons.prop('disabled', false)
+      }
+    }
   })
 
-  $('.close').on('click', () => {
-    closeBatchModal()
-  })
-
-  $('.noClone').on('click', () => {
-    closeBatchModal()
-  })
+  popup.find('.close, .noClone').on('click', closeBatchModal)
 }
 
 function isIssueListUrl(urlObj) {
@@ -107,51 +100,56 @@ function getBatchMountTarget() {
     return filterMenu
   }
 
-  return $('[data-testid="issue-pr-toolbar"]').first()
+  const toolbar = $('[data-testid="issue-pr-toolbar"]')
+  return toolbar.length ? toolbar.first() : $('[data-testid="issues-list-surface"]').first()
 }
 
-function updateMessageText(message) {
-  if (message === 'Done!') {
-    $('.message').text(message)
-  } else {
-    $('.message').text(`${message}...`)
-  }
-}
+async function getBatchIssues(url, signal) {
+  // Read the same paginated results that GitHub renders for the active filters and sort.
+  const firstPage = new URL(url)
+  firstPage.searchParams.delete('page')
+  firstPage.hash = ''
+  const issuePath = `${firstPage.pathname}/`
+  const issues = new Map()
+  const visitedPages = new Set()
+  let pageUrl = firstPage
 
-function getIssues(url) {
-  return batchAjaxRequest('GET', '', url).then((issues) => {
-    issueList = issueList.concat(issues.data)
-    // are there more issues?
-    var linkstring = issues.header.getResponseHeader('Link')
-    if (linkstring) {
-      var nextLink = undefined
-      var linkArray = linkstring.split(',')
-      linkArray.forEach((link) => {
-        if (link.indexOf('rel="next"') > -1) {
-          const re = /\<(.*?)\>/
-          nextLink = link.match(re)[1]
-        }
-      })
-      issues.data.forEach((item) => {
-        if (!item.pull_request) {
-          addIssueToList(item.title, item.number)
-        }
-      })
-
-      if (nextLink) {
-        return getIssues(nextLink)
-      } else {
-        return null
-      }
-    } else {
-      issues.data.forEach((item) => {
-        if (!item.pull_request) {
-          addIssueToList(item.title, item.number)
-        }
-      })
-      return null
+  while (pageUrl && !visitedPages.has(pageUrl.href)) {
+    visitedPages.add(pageUrl.href)
+    const response = await fetch(pageUrl, { mode: 'same-origin', signal })
+    if (!response.ok) {
+      throw new Error(`GitHub returned HTTP ${response.status} for the issue list`)
     }
-  })
+
+    const page = new DOMParser().parseFromString(await response.text(), 'text/html')
+    const titleLinks = page.querySelectorAll(
+      'a[data-testid="issue-listitem-title-link"][href], [js-issue-row] a[data-hovercard-type="issue"][href]'
+    )
+    if (!titleLinks.length && !page.querySelector('[data-testid="issues-list-surface"], #js-issues-search-results')) {
+      throw new Error('GitHub issue list markup could not be found')
+    }
+
+    for (const link of titleLinks) {
+      const issueUrl = new URL(link.getAttribute('href'), pageUrl)
+      const issueNumber = issueUrl.pathname.slice(issuePath.length)
+      if (
+        issueUrl.origin === firstPage.origin &&
+        issueUrl.pathname.startsWith(issuePath) &&
+        /^\d+$/.test(issueNumber) &&
+        !issues.has(issueNumber)
+      ) {
+        issues.set(issueNumber, link.textContent.trim())
+      }
+    }
+
+    const next = page.querySelector('nav a[rel="next"]:not([aria-disabled="true"]), .paginate-container a.next_page')
+    pageUrl = next ? new URL(next.getAttribute('href'), pageUrl) : null
+    if (pageUrl && (pageUrl.origin !== firstPage.origin || pageUrl.pathname !== firstPage.pathname)) {
+      throw new Error('GitHub issue list pagination left the source repository')
+    }
+  }
+
+  return issues
 }
 
 function getBatchRepos(url) {
@@ -183,11 +181,7 @@ function getBatchRepos(url) {
   })
 }
 
-function loadIssues(urlObj) {
-  getIssues(`${batchGithubApiUrl}repos/${urlObj.organization}/${urlObj.currentRepo}/issues?per_page=100`).then(() => {})
-}
-
-function loadBatchRepos() {
+function loadBatchRepos(githubApiUrl, githubToken) {
   // wire up search value change events
   var lastValue = ''
   $('.repoSearch').on('change keyup paste mouseup', function () {
@@ -198,7 +192,7 @@ function loadBatchRepos() {
   })
 
   // if there's no personal access token, disable the button
-  if (batchToken === '') {
+  if (githubToken === '') {
     console.warn('disabling button because there is no Personal Access Token for authentication with Github')
     $('.batchButton').prop('disabled', true)
   } else {
@@ -214,7 +208,7 @@ function loadBatchRepos() {
   $('.repoDropdown').append('<option class="dropdown-header dropdown-header-used" disabled>Last Used</option>')
   $('.repoDropdown').append('<option class="dropdown-header dropdown-header-rest" disabled>The Rest</option>')
 
-  getBatchRepos(`${batchGithubApiUrl}user/repos?per_page=100`).then(() => {})
+  getBatchRepos(`${githubApiUrl}user/repos?per_page=100`).then(() => {})
 }
 
 function compileBatchRepositoryList(list, searchTerm) {
@@ -283,34 +277,6 @@ function searchBatchRepositories(searchTerm) {
   compileBatchRepositoryList(matches, searchTerm)
 }
 
-async function getBatchGithubIssue(destinationRepo, sourceIssueNumber, closeOriginal) {
-  const { currentRepo, error, githubApiUrl: currentGithubApiUrl, organization } = populateUrlMetadata(
-    document.location.href
-  )
-
-  if (error) {
-    return
-  }
-
-  batchGithubApiUrl = currentGithubApiUrl
-
-  const repoName = destinationRepo.split('/')[1]
-
-  // Make the assumption that if users are using Kamino, then enable issues for the repo.
-  // Otherwise Kamino will not function
-  await batchAjaxRequest('PATCH', { has_issues: true, name: repoName }, `${batchGithubApiUrl}repos/${destinationRepo}`)
-
-  const issue = await batchAjaxRequest(
-    'GET',
-    '',
-    `${batchGithubApiUrl}repos/${organization}/${currentRepo}/issues/${sourceIssueNumber}`,
-  )
-
-  updateMessageText(`Creating issue #${sourceIssueNumber} at ${destinationRepo}`)
-
-  await createBatchGithubIssue(destinationRepo, issue.data, closeOriginal)
-}
-
 function getBatchSyncStorage(defaults) {
   return new Promise((resolve) => {
     chrome.storage.sync.get(defaults, resolve)
@@ -371,17 +337,16 @@ function createBatchClonedCommentBody(comment, options) {
   return applyBatchCloneTextOptions(newCommentBody, options)
 }
 
-// create the cloned GitHub issue
-async function createBatchGithubIssue(repo, oldIssue, closeOriginal) {
-  const { currentRepo, error, githubApiUrl: currentGithubApiUrl, organization } = populateUrlMetadata(
-    document.location.href
-  )
+async function getBatchGithubIssue(destinationRepo, sourceIssueNumber, closeOriginal, source, updateStatus) {
+  const { currentRepo, githubApiUrl, organization } = source
+  const sourceRepoUrl = `${githubApiUrl}repos/${organization}/${currentRepo}`
+  const sourceIssueUrl = `${sourceRepoUrl}/issues/${sourceIssueNumber}`
+  const destinationRepoUrl = `${githubApiUrl}repos/${destinationRepo}`
 
-  if (error) {
-    return
-  }
-
-  batchGithubApiUrl = currentGithubApiUrl
+  // Issues must be enabled in the destination repository.
+  await batchAjaxRequest('PATCH', { has_issues: true, name: destinationRepo.split('/')[1] }, destinationRepoUrl)
+  const { data: oldIssue } = await batchAjaxRequest('GET', undefined, sourceIssueUrl)
+  updateStatus(`Creating issue #${sourceIssueNumber} at ${destinationRepo}…`)
 
   const options = await getBatchSyncStorage({
     addBlockquote: true,
@@ -393,25 +358,28 @@ async function createBatchGithubIssue(repo, oldIssue, closeOriginal) {
 
   const newIssue = {
     title: oldIssue.title,
-    body: createBatchClonedIssueBody(oldIssue, `${organization}/${currentRepo}#${oldIssue.number}`, options),
+    body: createBatchClonedIssueBody(oldIssue, `${organization}/${currentRepo}#${sourceIssueNumber}`, options),
     labels: oldIssue.labels,
   }
-  const response = await batchAjaxRequest('POST', newIssue, `${batchGithubApiUrl}repos/${repo}/issues`)
-  const sourceRepoUrl = `${currentGithubApiUrl}repos/${organization}/${currentRepo}`
+  const response = await batchAjaxRequest('POST', newIssue, `${destinationRepoUrl}/issues`)
 
   await cloneBatchIssueComments(
     response.data.number,
-    repo,
-    `${sourceRepoUrl}/issues/${oldIssue.number}/comments?per_page=100`,
+    destinationRepoUrl,
+    `${sourceIssueUrl}/comments?per_page=100`,
   )
 
-  await labelOriginalIssue(batchAjaxRequest, sourceRepoUrl, oldIssue.number, options)
-  await commentOnBatchIssue(repo, oldIssue, response.data, closeOriginal)
+  await labelOriginalIssue(batchAjaxRequest, sourceRepoUrl, sourceIssueNumber, options)
+  await commentOnBatchIssue(destinationRepo, sourceIssueUrl, response.data, closeOriginal)
 
-  return response
+  if (closeOriginal) {
+    updateStatus(`Closing issue #${sourceIssueNumber}…`)
+    await batchAjaxRequest('PATCH', { state: 'closed' }, sourceIssueUrl)
+    updateStatus(`Issue #${sourceIssueNumber} closed`)
+  }
 }
 
-async function cloneBatchIssueComments(newIssue, repo, url) {
+async function cloneBatchIssueComments(newIssue, destinationRepoUrl, url) {
   const options = await getBatchSyncStorage({
     addBlockquote: true,
     cloneComments: false,
@@ -434,43 +402,13 @@ async function cloneBatchIssueComments(newIssue, repo, url) {
       body: createBatchClonedCommentBody(current, options),
     }
 
-    await batchAjaxRequest('POST', comment, `${batchGithubApiUrl}repos/${repo}/issues/${newIssue}/comments`)
+    await batchAjaxRequest('POST', comment, `${destinationRepoUrl}/issues/${newIssue}/comments`)
   }
 
   return comments
 }
 
-async function closeBatchGithubIssue(oldIssue) {
-  const issueToClose = {
-    state: 'closed',
-  }
-
-  const urlObj = populateUrlMetadata(document.location.href)
-
-  if (urlObj.error) {
-    return
-  }
-
-  batchGithubApiUrl = urlObj.githubApiUrl
-
-  updateMessageText(`Closing issue #${oldIssue.number}`)
-  await batchAjaxRequest(
-    'PATCH',
-    issueToClose,
-    `${batchGithubApiUrl}repos/${urlObj.organization}/${urlObj.currentRepo}/issues/${oldIssue.number}`,
-  )
-  updateMessageText(`Issue #${oldIssue.number} closed`)
-}
-
-async function commentOnBatchIssue(repo, oldIssue, newIssue, closeOriginal) {
-  const urlObj = populateUrlMetadata(document.location.href)
-
-  if (urlObj.error) {
-    return
-  }
-
-  batchGithubApiUrl = urlObj.githubApiUrl
-
+async function commentOnBatchIssue(repo, sourceIssueUrl, newIssue, closeOriginal) {
   const newIssueLink = `[${repo}](${newIssue.html_url})`
   const comment = {
     body: closeOriginal
@@ -483,15 +421,7 @@ async function commentOnBatchIssue(repo, oldIssue, newIssue, closeOriginal) {
   })
 
   if (!item.disableCommentsOnOriginal) {
-    await batchAjaxRequest(
-      'POST',
-      comment,
-      `${batchGithubApiUrl}repos/${urlObj.organization}/${urlObj.currentRepo}/issues/${oldIssue.number}/comments`,
-    )
-  }
-
-  if (closeOriginal) {
-    await closeBatchGithubIssue(oldIssue)
+    await batchAjaxRequest('POST', comment, `${sourceIssueUrl}/comments`)
   }
 }
 
@@ -502,11 +432,10 @@ function batchAjaxRequest(type, data, url) {
         githubToken: '',
       },
       (item) => {
-        batchToken = item.githubToken
         $.ajax({
           type: type,
           beforeSend: (request) => {
-            request.setRequestHeader('Authorization', `token ${batchToken}`)
+            request.setRequestHeader('Authorization', `token ${item.githubToken}`)
             request.setRequestHeader('Content-Type', 'application/json')
           },
           data: JSON.stringify(data),
@@ -527,13 +456,12 @@ function batchAjaxRequest(type, data, url) {
   })
 }
 
-function addIssueToList(issueTitle, issueNumber) {
-  $('.batchIssuesContainer').append(
-    `<div style='padding: 5px;'>
-      <input type='checkbox' id='${issueNumber}' name='${issueTitle}'>
-      <label for='issue-${issueNumber}'>#${issueNumber} - ${issueTitle}</label
-    </div>`,
-  )
+function addIssueToList(container, issueNumber, issueTitle) {
+  const inputId = `kamino-batch-issue-${issueNumber}`
+  $('<div>').css('padding', '5px').append(
+    $('<input>', { type: 'checkbox', id: inputId, value: issueNumber }),
+    $('<label>', { for: inputId }).text(`#${issueNumber} - ${issueTitle}`)
+  ).appendTo(container)
 }
 
 function addBatchRepoToList(repoFullName, section) {
@@ -555,11 +483,46 @@ function addBatchRepoToList(repoFullName, section) {
 }
 
 function closeBatchModal() {
-  $('#batchModal').removeClass('in')
-  $('#batchModal').css('display', '')
+  batchIssueLoad?.controller.abort()
+  batchIssueLoad = undefined
+  $('#batchModal').removeClass('in').css('display', '')
 }
 
-function openBatchModal() {
-  $('#batchModal').addClass('in')
-  $('#batchModal').css('display', 'block')
+async function openBatchModal(popup) {
+  const source = populateUrlMetadata(document.location.href)
+  if (source.error || !isIssueListUrl(source)) {
+    return
+  }
+
+  closeBatchModal()
+  const load = { url: source.url, controller: new AbortController() }
+  batchIssueLoad = load
+  const container = popup.find('.batchIssuesContainer')
+  const cloneButtons = popup.find('.cloneAndClose, .cloneAndKeepOpen')
+  container.text('Loading issues…')
+  popup.find('.message').empty()
+  cloneButtons.prop('disabled', true)
+  popup.addClass('in').css('display', 'block')
+
+  try {
+    const issues = await getBatchIssues(load.url, load.controller.signal)
+    if (batchIssueLoad !== load || load.url !== document.location.href) {
+      return
+    }
+
+    container.empty()
+    for (const [issueNumber, issueTitle] of issues) {
+      addIssueToList(container, issueNumber, issueTitle)
+    }
+    if (issues.size) {
+      cloneButtons.prop('disabled', false)
+    } else {
+      container.text('No issues match the current filters.')
+    }
+  } catch (error) {
+    if (batchIssueLoad === load && load.url === document.location.href) {
+      container.text('Could not load the GitHub issue list.')
+      console.error('Kamino could not load issues for batch cloning.', error)
+    }
+  }
 }
