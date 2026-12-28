@@ -49,7 +49,7 @@ const issues = [
   },
 ]
 
-function githubPageHtml({ includeIssueSidebar = false, includeIssueToolbar = true } = {}) {
+function githubPageHtml({ includeIssueSidebar = false, issueList = '', includeIssueToolbar = true } = {}) {
   return `<!doctype html>
     <html>
       <head><title>Mock GitHub</title></head>
@@ -57,6 +57,7 @@ function githubPageHtml({ includeIssueSidebar = false, includeIssueToolbar = tru
         <main>
           ${includeIssueToolbar ? '<div id="filters-select-menu"></div><div data-testid="issue-pr-toolbar"></div>' : ''}
           ${includeIssueSidebar ? '<div class="sidebar-assignee"></div>' : ''}
+          ${issueList}
         </main>
       </body>
     </html>`
@@ -93,12 +94,18 @@ async function installGithubPageMocks(context, githubOrigin) {
   await context.route(`${githubOrigin}/**`, (route) => {
     const url = new URL(route.request().url())
     const isIssueDetail = url.pathname === '/gatewayapps/kamino/issues/123'
+    const issueList = githubOrigin === enterpriseOrigin
+      ? `<div id="js-issues-search-results"><div js-issue-row>
+           <a data-hovercard-type="issue" href="/gatewayapps/kamino/issues/123">Issue 123</a>
+         </div></div>`
+      : '<div data-testid="issues-list-surface"></div>'
 
     return route.fulfill({
       contentType: 'text/html',
       body: githubPageHtml({
         includeIssueSidebar: isIssueDetail,
         includeIssueToolbar: !isIssueDetail,
+        issueList: isIssueDetail ? '' : issueList,
       }),
     })
   })
@@ -188,15 +195,86 @@ test.describe('Kamino extension smoke tests', () => {
     }
   })
 
-  test('shows batch cloning on filtered issue lists', async ({}, testInfo) => {
+  test('batch clones the current GitHub filter across pages in destination display order', async ({}, testInfo) => {
     context = await launchExtension(testInfo)
+    await setExtensionStorage(context, { githubToken: 'token', disableCommentsOnOriginal: true })
+    const sourcePath = '/gatewayapps/kamino/issues'
+    const query = 'is:issue state:open label:"needs review" sort:comments-desc'
+    const filter = new URLSearchParams({ q: query }).toString()
+    const filteredIssues = [
+      { ...issues[0], number: 17, title: 'Most discussed' },
+      { ...issues[0], number: 3, title: 'Next most discussed' },
+      { ...issues[0], number: 75, title: 'On the second page' },
+    ]
+    const requests = []
+    await context.route((url) => url.origin === githubOrigin && url.pathname === sourcePath, (route) => {
+      const params = new URL(route.request().url()).searchParams
+      const pageNumber = params.get('page')
+      requests.push([params.get('q'), pageNumber])
+      const isFiltered = params.get('q') === query
+      const isFirstPage = !pageNumber
+      let rows = issues
+      if (isFiltered) {
+        rows = isFirstPage ? filteredIssues.slice(0, 2) : filteredIssues.slice(2)
+      } else if (params.has('q')) {
+        rows = []
+      }
+      const issueRows = rows
+        .map(({ number, title }) => `<a data-testid="issue-listitem-title-link" href="${sourcePath}/${number}">${title}</a>`)
+        .join('')
+      const pagination = isFiltered && isFirstPage
+        ? `<nav aria-label="Pagination"><a rel="next" href="${sourcePath}?${filter}&amp;page=2">Next Page</a></nav>`
+        : ''
+      return route.fulfill({
+        contentType: 'text/html',
+        body: githubPageHtml({
+          includeIssueToolbar: false,
+          issueList: `<div data-testid="issues-list-surface">
+              ${issueRows}<a data-testid="issue-listitem-title-link" href="/gatewayapps/kamino/pull/88">Pull request</a>
+              ${pagination}
+            </div>`,
+        }),
+      })
+    })
+    for (const issue of filteredIssues) {
+      await context.route(`${githubApiOrigin}/repos${sourcePath}/${issue.number}`, (route) => jsonResponse(route, issue))
+    }
+    const clonedTitles = []
+    await context.route(`${githubApiOrigin}/repos/gatewayapps/target-repo/issues`, (route) => {
+      clonedTitles.push(route.request().postDataJSON().title)
+      return jsonResponse(route, { number: 456 + clonedTitles.length })
+    })
+
     page = await context.newPage()
+    await page.goto(`${githubOrigin}${sourcePath}`)
+    const batch = page.getByRole('button', { name: 'Batch Clone' })
+    const modal = page.locator('#batchModal')
+    await batch.click()
+    await expect(modal.getByRole('checkbox')).toHaveAccessibleName('#123 - Issue 123')
+    await modal.getByRole('button', { name: 'Nevermind' }).click()
 
-    await openMockRepoPage(page)
-    await softNavigate(page, '/gatewayapps/kamino/issues?q=is%3Aclosed+is%3Aissue')
+    // GitHub can change filters or move to another page without replacing the toolbar.
+    await softNavigate(page, `${sourcePath}?${filter}&page=2`)
+    await batch.click()
+    await expect(modal.locator('.batchIssuesContainer label')).toHaveText([
+      '#17 - Most discussed',
+      '#3 - Next most discussed',
+      '#75 - On the second page',
+    ])
+    expect(requests.slice(-2)).toEqual([[query, null], [query, '2']])
+    await modal.locator('.repoDropdown').selectOption({ label: 'gatewayapps/target-repo' })
+    await modal.getByRole('checkbox', { name: '#3 - Next most discussed' }).check()
+    await modal.getByRole('checkbox', { name: '#17 - Most discussed' }).check()
+    await modal.getByRole('checkbox', { name: '#75 - On the second page' }).check()
+    await modal.getByRole('button', { name: 'Just Clone' }).click()
+    await expect(modal.locator('.message')).toHaveText('Done!')
+    expect(clonedTitles).toEqual(['On the second page', 'Next most discussed', 'Most discussed'])
 
-    await expect(page.locator('.batchButton')).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Batch Clone' })).toBeEnabled()
+    await modal.getByRole('button', { name: 'Nevermind' }).click()
+    await softNavigate(page, `${sourcePath}?q=label%3Ano-match`)
+    await batch.click()
+    await expect(modal.locator('.batchIssuesContainer')).toHaveText('No issues match the current filters.')
+    await expect(modal.getByRole('button', { name: 'Just Clone' })).toBeDisabled()
   })
 
   test('shows issue cloning on issue detail pages only', async ({}, testInfo) => {

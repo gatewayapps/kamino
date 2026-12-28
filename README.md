@@ -52,6 +52,8 @@ For those who have a large number of repositories, Kamino has now introduced a s
 
 For those who require the ability to clone multiple issues all at once to a repository, there is now a Batch Clone button on the issue list page. This will display a popup that asks where the issue(s) should be cloned and which issue(s) should be cloned. Again, this is a new feature(as of May 2021) and Kamino wasn't meant to do batch cloning, so use at your own risk but I appreciate any and all feedback.
 
+Apply filters and sorting in GitHub before opening **Batch Clone**. The picker follows the filtered issue list across pages. The selected clones appear in the same order when the destination issue list is sorted by **Newest**.
+
 ### How does it work?
 
 Kamino uses content scripts to add a button to GitHub issue pages and the GitHub API to fetch and clone issues.
