@@ -13,6 +13,7 @@ const contentScriptFiles = [
   'lib/addBlockQuote.js',
   'lib/preventReferences.js',
   'lib/preventMentions.js',
+  'lib/labelOriginalIssue.js',
   'batch.js',
   'app.js',
 ]
@@ -61,8 +62,9 @@ function githubPageHtml({ includeIssueSidebar = false, includeIssueToolbar = tru
     </html>`
 }
 
-async function jsonResponse(route, body) {
+async function jsonResponse(route, body, status = 200) {
   await route.fulfill({
+    status,
     contentType: 'application/json',
     headers: {
       Link: '',
@@ -209,7 +211,7 @@ test.describe('Kamino extension smoke tests', () => {
     await expect(page.locator('.batchButton')).toHaveCount(0)
   })
 
-  test('opens Kamino settings from the issue sidebar', async ({}, testInfo) => {
+  test('opens Kamino settings and saves the opt-in original issue label', async ({}, testInfo) => {
     context = await launchExtension(testInfo)
     page = await context.newPage()
 
@@ -221,7 +223,25 @@ test.describe('Kamino extension smoke tests', () => {
     const optionsPage = context.waitForEvent('page')
     await page.locator('.kamino-heading').click()
 
-    await expect((await optionsPage).locator('#github-pat')).toBeVisible()
+    const settings = await optionsPage
+    await expect(settings.locator('#github-pat')).toBeVisible()
+    const enableLabel = settings.getByRole('checkbox', { name: 'Label original issue after cloning' })
+    const labelName = settings.getByRole('textbox', { name: 'Label name' })
+    const save = settings.getByRole('button', { name: 'Save' })
+
+    await expect(enableLabel).not.toBeChecked()
+    await expect(labelName).toBeDisabled()
+    await enableLabel.check()
+    await labelName.fill('   ')
+    await save.click()
+    expect(await labelName.evaluate((input) => input.validity.valueMissing)).toBe(true)
+
+    await labelName.fill('  cloned issue  ')
+    await save.click()
+    await expect(settings.locator('#status')).toHaveText('Settings saved.')
+    await settings.reload()
+    await expect(enableLabel).toBeChecked()
+    await expect(labelName).toHaveValue('cloned issue')
   })
 
   test('does not render on non-github hosts with github-like issue paths', async ({}, testInfo) => {
@@ -252,17 +272,44 @@ test.describe('Kamino extension smoke tests', () => {
     await expect(page.locator('.batchButton')).toBeVisible()
   })
 
-  test('shows batch cloning on github enterprise issue lists', async ({}, testInfo) => {
+  test('batch clones on GitHub Enterprise and reuses an existing source label', async ({}, testInfo) => {
     context = await launchExtension(testInfo)
-    await setExtensionStorage(context, { githubToken: 'token' })
+    await setExtensionStorage(context, {
+      disableCommentsOnOriginal: true,
+      githubToken: 'token',
+      labelOriginalOnClone: true,
+      originalIssueLabel: 'Cloned',
+    })
+
+    const sourceRepoUrl = `${enterpriseApiOrigin}/repos/gatewayapps/kamino`
+    const labelRequests = []
+    await context.route(`${sourceRepoUrl}/labels**`, (route) => {
+      labelRequests.push({ method: route.request().method(), url: route.request().url() })
+      return jsonResponse(route, { name: 'Cloned' })
+    })
+    await context.route(`${sourceRepoUrl}/issues/123/labels`, (route) => {
+      labelRequests.push({ method: route.request().method(), body: route.request().postDataJSON() })
+      return jsonResponse(route, [{ name: 'Cloned' }])
+    })
+    await context.route(`${enterpriseApiOrigin}/repos/gatewayapps/target-repo/issues`, (route) =>
+      jsonResponse(route, { number: 456, html_url: `${enterpriseOrigin}/gatewayapps/target-repo/issues/456` })
+    )
+
     page = await context.newPage()
 
     await openMockRepoPage(page, enterpriseOrigin)
     await softNavigate(page, '/gatewayapps/kamino/issues?q=is%3Aclosed+is%3Aissue')
 
     await page.getByRole('button', { name: 'Batch Clone' }).click()
-    await expect(page.locator('#batchModal .repoDropdown option', { hasText: 'gatewayapps/target-repo' })).toHaveCount(1)
-    await expect(page.locator('#batchModal .batchIssuesContainer input')).toHaveCount(1)
+    const modal = page.locator('#batchModal')
+    await modal.locator('.repoDropdown').selectOption({ label: 'gatewayapps/target-repo' })
+    await modal.locator('.batchIssuesContainer input').check()
+    await modal.getByRole('button', { name: 'Clone and Close' }).click()
+    await expect(modal.locator('.message')).toHaveText('Done!')
+    expect(labelRequests).toEqual([
+      { method: 'GET', url: `${sourceRepoUrl}/labels/Cloned` },
+      { method: 'POST', body: { labels: ['Cloned'] } },
+    ])
   })
 
   test('preserves source markdown when source attribution and blockquotes are disabled', async ({}, testInfo) => {
@@ -275,6 +322,17 @@ test.describe('Kamino extension smoke tests', () => {
       disableCommentsOnOriginal: true,
       githubToken: 'token',
       mostUsed: ['gatewayapps/target-repo'],
+      originalIssueLabel: 'Cloned',
+    })
+
+    const labelRequests = []
+    await context.route(`${githubApiOrigin}/repos/gatewayapps/kamino/**/labels**`, (route) => {
+      labelRequests.push(route.request().url())
+      return jsonResponse(route, {})
+    })
+    await context.route(`${githubApiOrigin}/repos/gatewayapps/kamino/labels**`, (route) => {
+      labelRequests.push(route.request().url())
+      return jsonResponse(route, {})
     })
 
     let resolveCreateIssueRequest
@@ -310,18 +368,36 @@ test.describe('Kamino extension smoke tests', () => {
 
     expect(createIssuePayload.body).toBe(sourceIssueBody)
     await clonedPage
+    expect(labelRequests).toEqual([])
   })
 
-  test('uses the enterprise api when cloning enterprise issues', async ({}, testInfo) => {
+  test('creates and adds a missing label on the original Enterprise issue', async ({}, testInfo) => {
     context = await launchExtension(testInfo)
 
     await setExtensionStorage(context, {
       addBlockquote: false,
       cloneComments: false,
-      createTab: false,
+      createTab: true,
       disableCommentsOnOriginal: true,
       githubToken: 'token',
+      labelOriginalOnClone: true,
       mostUsed: ['gatewayapps/target-repo'],
+      originalIssueLabel: 'cloned #1',
+    })
+
+    const sourceRepoUrl = `${enterpriseApiOrigin}/repos/gatewayapps/kamino`
+    const labelRequests = []
+    await context.route(`${sourceRepoUrl}/labels/cloned%20%231`, (route) => {
+      labelRequests.push({ method: route.request().method(), url: route.request().url() })
+      return jsonResponse(route, { message: 'Not Found' }, 404)
+    })
+    await context.route(`${sourceRepoUrl}/labels`, (route) => {
+      labelRequests.push({ method: route.request().method(), body: route.request().postDataJSON() })
+      return jsonResponse(route, { name: 'cloned #1' }, 201)
+    })
+    await context.route(`${sourceRepoUrl}/issues/123/labels`, (route) => {
+      labelRequests.push({ method: route.request().method(), body: route.request().postDataJSON() })
+      return jsonResponse(route, [{ name: 'cloned #1' }])
     })
 
     let resolveCreateIssueRequest
@@ -350,11 +426,19 @@ test.describe('Kamino extension smoke tests', () => {
 
     await expect(page.locator('.quickClone[data-repo="gatewayapps/target-repo"]')).toBeVisible()
     await page.locator('.quickClone').click()
+    const clonedPage = context.waitForEvent('page')
     await page.locator('.cloneAndKeepOpen').click()
 
     const createIssuePayload = await createIssueRequest
 
     expect(createIssuePayload.url).toBe(`${enterpriseApiOrigin}/repos/gatewayapps/target-repo/issues`)
     expect(createIssuePayload.payload.body).toBe(sourceIssueBody)
+    expect(createIssuePayload.payload.labels).toEqual(issues[0].labels)
+    await clonedPage
+    expect(labelRequests).toEqual([
+      { method: 'GET', url: `${sourceRepoUrl}/labels/cloned%20%231` },
+      { method: 'POST', body: { name: 'cloned #1', color: 'ededed' } },
+      { method: 'POST', body: { labels: ['cloned #1'] } },
+    ])
   })
 })

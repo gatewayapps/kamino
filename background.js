@@ -28,6 +28,7 @@ backgroundApi.webNavigation.onHistoryStateUpdated.addListener(async (details) =>
         'lib/addBlockQuote.js',
         'lib/preventReferences.js',
         'lib/preventMentions.js',
+        'lib/labelOriginalIssue.js',
         'batch.js',
         'app.js',
       ],

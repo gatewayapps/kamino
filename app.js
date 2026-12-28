@@ -385,6 +385,8 @@ async function createGithubIssue(repo, oldIssue, closeOriginal) {
 
   const options = await getSyncStorage({
     addBlockquote: true,
+    labelOriginalOnClone: false,
+    originalIssueLabel: '',
     preventMentions: false,
     preventReferences: false,
   })
@@ -395,12 +397,14 @@ async function createGithubIssue(repo, oldIssue, closeOriginal) {
     labels: oldIssue.labels,
   }
   const response = await ajaxRequest('POST', newIssue, `${githubApiUrl}repos/${repo}/issues`)
+  const sourceRepoUrl = `${currentGithubApiUrl}repos/${organization}/${currentRepo}`
   await cloneOldIssueComments(
     response.data.number,
     repo,
-    `${githubApiUrl}repos/${organization}/${currentRepo}/issues/${issueNumber}/comments?per_page=100`
+    `${sourceRepoUrl}/issues/${issueNumber}/comments?per_page=100`
   )
 
+  await labelOriginalIssue(ajaxRequest, sourceRepoUrl, issueNumber, options)
   await commentOnIssue(repo, response.data, closeOriginal)
 
   return response

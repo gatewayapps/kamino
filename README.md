@@ -25,6 +25,7 @@ Kamino also supports GitHub Enterprise Server hosts such as `https://github.myco
 - `Go to original repo's issue list after cloning` will navigate to the issue list for the repo from which the cloning was done
 - `Create tab for cloned issue` will open a new tab and navigate to the newly cloned issue
 - `Copy comments when cloning issue` will copy all comments when the issue is cloned
+- `Label original issue after cloning` adds the chosen label to each original issue. Enable the option and enter a label name. Kamino creates the label in the original repository if needed.
 - `Disable Kamino automatic comments on original issue` will disable automatic comments on the original issue by Kamino
 
 ## Normal operations
