@@ -385,6 +385,8 @@ async function createBatchGithubIssue(repo, oldIssue, closeOriginal) {
 
   const options = await getBatchSyncStorage({
     addBlockquote: true,
+    labelOriginalOnClone: false,
+    originalIssueLabel: '',
     preventMentions: false,
     preventReferences: false,
   })
@@ -395,13 +397,15 @@ async function createBatchGithubIssue(repo, oldIssue, closeOriginal) {
     labels: oldIssue.labels,
   }
   const response = await batchAjaxRequest('POST', newIssue, `${batchGithubApiUrl}repos/${repo}/issues`)
+  const sourceRepoUrl = `${currentGithubApiUrl}repos/${organization}/${currentRepo}`
 
   await cloneBatchIssueComments(
     response.data.number,
     repo,
-    `${batchGithubApiUrl}repos/${organization}/${currentRepo}/issues/${oldIssue.number}/comments?per_page=100`,
+    `${sourceRepoUrl}/issues/${oldIssue.number}/comments?per_page=100`,
   )
 
+  await labelOriginalIssue(batchAjaxRequest, sourceRepoUrl, oldIssue.number, options)
   await commentOnBatchIssue(repo, oldIssue, response.data, closeOriginal)
 
   return response
@@ -507,13 +511,17 @@ function batchAjaxRequest(type, data, url) {
           },
           data: JSON.stringify(data),
           url: url,
-        }).done((data, status, header) => {
-          resolve({
-            data: data,
-            status: status,
-            header: header,
-          })
         })
+          .done((data, status, header) => {
+            resolve({
+              data: data,
+              status: status,
+              header: header,
+            })
+          })
+          .fail((xhr, textStatus, errorThrown) => {
+            reject({ xhr, textStatus, errorThrown })
+          })
       },
     )
   })
