@@ -25,7 +25,7 @@ on:
 
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: chrome-web-store
     env:
       CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
