@@ -34,6 +34,7 @@ Clicking this button will display a dropdown list of repos. Selecting a repo wil
 
 - `Clone and Close` will clone the issue and automatically close the original issue
 - `Just Clone` will clone the issue and keep the original issue open. This is useful if you've got shared code bases across repos and the issue is similar or the same across repos.
+- `Edit before cloning` opens the destination's GitHub issue editor with the cloned title, description, and supported metadata. You can choose to close the original after creation. If Kamino asks you to confirm the new issue, select `Finish Kamino clone` on its page in the editor tab.
 - `Nevermind` will close the modal and no action will be performed
 
 ## Last used
@@ -64,7 +65,7 @@ If you find an issue, feel free to create an issue here. If you think of a way K
 
 ### Privacy stuff
 
-Kamino stores your token and preferences in the browser's extension storage, which can sync across devices if you enable browser sync. Kamino sends your token to the GitHub API or your GitHub Enterprise Server to authenticate requests. When you clone an issue, Kamino sends the issue details and any comments you choose to copy to the destination repository through that API. Kamino has no telemetry or developer-operated server.
+Kamino stores your token and preferences in the browser's extension storage, which can sync across devices if you enable browser sync. Kamino sends your token to the GitHub API or your GitHub Enterprise Server to authenticate requests. Direct clones and copied comments go to the destination repository through that API. When you edit before cloning, supported draft fields can appear in the GitHub editor URL, and Kamino holds the draft in browser session storage while you edit. Kamino has no telemetry or developer-operated server.
 
 ## Release automation
 

@@ -14,6 +14,8 @@ const contentScriptFiles = [
   'lib/preventReferences.js',
   'lib/preventMentions.js',
   'lib/labelOriginalIssue.js',
+  'lib/singleIssueClone.js',
+  'lib/cloneEditorPage.js',
   'batch.js',
   'app.js',
 ]
@@ -180,6 +182,19 @@ async function setExtensionStorage(context, values) {
       chrome.storage.sync.set(values, resolve)
     })
   }, values)
+}
+
+async function openNativeCloneEditor(context, page, origin, closeOriginal = false) {
+  await page.goto(`${origin}/gatewayapps/kamino/issues/123`)
+  await page.locator('.quickClone').click()
+  if (closeOriginal) {
+    await page.getByLabel('Close the original after creating the edited issue').check()
+  }
+  const newTab = context.waitForEvent('page')
+  await page.getByRole('button', { name: 'Edit before cloning' }).click()
+  const editor = await newTab
+  await editor.waitForURL(`${origin}/gatewayapps/target-repo/issues/new**`)
+  return editor
 }
 
 test.describe('Kamino extension smoke tests', () => {
@@ -388,6 +403,177 @@ test.describe('Kamino extension smoke tests', () => {
       { method: 'GET', url: `${sourceRepoUrl}/labels/Cloned` },
       { method: 'POST', body: { labels: ['Cloned'] } },
     ])
+  })
+
+  for (const navigation of ['a history update', 'a full navigation']) {
+    test(`prefills the native editor and finishes the clone after ${navigation}`, async ({}, testInfo) => {
+      context = await launchExtension(testInfo)
+      await setExtensionStorage(context, {
+        githubToken: 'token',
+        mostUsed: ['gatewayapps/target-repo'],
+        addBlockquote: false,
+        cloneComments: true,
+        labelOriginalOnClone: true,
+        originalIssueLabel: 'Cloned',
+      })
+      const sourceApi = `${githubApiOrigin}/repos/gatewayapps/kamino`
+      const targetPath = '/gatewayapps/target-repo/issues'
+      const targetApi = `${githubApiOrigin}/repos/gatewayapps/target-repo`
+      const newIssueUrl = `${githubOrigin}${targetPath}/456`
+      const newTitle = 'Edited in GitHub'
+      const newBody = 'Updated from the native issue editor.'
+      const writes = []
+
+      await context.route(`${sourceApi}/issues/123`, (route) => {
+        if (route.request().method() === 'PATCH') {
+          writes.push(['close', route.request().postDataJSON()])
+        }
+        return jsonResponse(route, {
+          ...issues[0],
+          labels: [{ name: 'needs review' }, { name: 'source-only' }],
+          assignees: [{ login: 'octocat' }, { login: 'source-user' }],
+          milestone: { title: 'Release 2' },
+          node_id: 'source-issue-id',
+        })
+      })
+      await context.route(`${targetApi}/labels/needs%20review`, (route) => jsonResponse(route, { name: 'needs review' }))
+      await context.route(`${targetApi}/labels/source-only`, (route) => jsonResponse(route, {}, 404))
+      await context.route(`${targetApi}/assignees/octocat`, (route) => route.fulfill({ status: 204 }))
+      await context.route(`${targetApi}/assignees/source-user`, (route) => jsonResponse(route, {}, 404))
+      await context.route(`${targetApi}/milestones?**`, (route) => jsonResponse(route, [{ title: 'Release 2' }]))
+      await context.route(`${githubApiOrigin}/graphql`, (route) => jsonResponse(route, {
+        data: { node: { projectItems: { nodes: [
+          { project: { url: `${githubOrigin}/orgs/gatewayapps/projects/2`, viewerCanUpdate: true } },
+          { project: { url: `${githubOrigin}/orgs/gatewayapps/projects/3`, viewerCanUpdate: false } },
+        ] } } },
+      }))
+      await context.route(`${targetApi}/issues`, (route) => {
+        writes.push(['api create'])
+        return jsonResponse(route, {})
+      })
+      await context.route(`${sourceApi}/issues/123/comments?**`, (route) =>
+        jsonResponse(route, [{ body: 'Original discussion' }])
+      )
+      await context.route(`${sourceApi}/labels/Cloned`, (route) => jsonResponse(route, { name: 'Cloned' }))
+      for (const [name, url] of [
+        ['copied comment', `${targetApi}/issues/456/comments`],
+        ['label original', `${sourceApi}/issues/123/labels`],
+        ['source comment', `${sourceApi}/issues/123/comments`],
+      ]) {
+        await context.route(url, (route) => {
+          writes.push([name, route.request().postDataJSON()])
+          return jsonResponse(route, {}, 201)
+        })
+      }
+      await context.route(`${targetApi}/issues/456`, (route) => jsonResponse(route, {
+        number: 456,
+        title: newTitle,
+        body: newBody,
+        created_at: new Date().toISOString(),
+        user: { login: 'octocat' },
+        html_url: newIssueUrl,
+      }))
+      await context.route(`${githubOrigin}${targetPath}/new?**`, (route) => route.fulfill({
+        contentType: 'text/html',
+        body: `<meta name="user-login" content="octocat">
+          <main><form><label>Title <input name="title"></label>
+          <label>Description <textarea name="body"></textarea></label><button>Create issue</button></form></main>
+          <script>
+            const draft = new URLSearchParams(location.search)
+            document.querySelector('[name=title]').value = draft.get('title')
+            document.querySelector('[name=body]').value = draft.get('body')
+            document.querySelector('form').addEventListener('submit', (event) => {
+              event.preventDefault()
+              ${navigation === 'a history update'
+                ? `history.pushState({}, '', ${JSON.stringify(newIssueUrl)}); document.querySelector('main').textContent = 'Created'`
+                : `location.assign(${JSON.stringify(newIssueUrl)})`}
+            })
+          </script>`,
+      }))
+
+      page = await context.newPage()
+      const editor = await openNativeCloneEditor(context, page, githubOrigin, true)
+      const { searchParams } = new URL(editor.url())
+      expect(Object.fromEntries(searchParams)).toEqual({
+        title: issues[0].title,
+        body: sourceIssueBody,
+        labels: 'needs review',
+        assignees: 'octocat',
+        milestone: 'Release 2',
+        projects: 'gatewayapps/2',
+      })
+      expect(writes).toEqual([])
+      await page.close()
+      await editor.getByLabel('Title').fill(newTitle)
+      await editor.getByLabel('Description').fill(newBody)
+      await editor.getByRole('button', { name: 'Create issue' }).click()
+      await expect(editor).toHaveURL(newIssueUrl)
+      await expect(editor.getByText('Kamino finished cloning this issue.')).toBeVisible()
+      expect(writes).toEqual([
+        ['copied comment', { body: 'Original discussion' }],
+        ['label original', { labels: ['Cloned'] }],
+        ['source comment', { body: `Kamino closed and cloned this issue to [gatewayapps/target-repo](${newIssueUrl})` }],
+        ['close', { state: 'closed' }],
+      ])
+      await editor.reload()
+      await expect(editor.locator('#kamino-clone-editor')).toHaveCount(0)
+      expect(writes).toHaveLength(4)
+    })
+  }
+
+  test('restores long Enterprise drafts and requires confirmation for an unobserved submission', async ({}, testInfo) => {
+    context = await launchExtension(testInfo)
+    await setExtensionStorage(context, {
+      githubToken: 'token',
+      mostUsed: ['gatewayapps/target-repo'],
+      addBlockquote: false,
+    })
+    const longBody = 'Long description with special characters 🎸 ? & #\n'.repeat(400)
+    const targetPath = '/gatewayapps/target-repo/issues'
+    const oldIssueUrl = `${enterpriseOrigin}${targetPath}/12`
+    const newIssueUrl = `${enterpriseOrigin}${targetPath}/456`
+    const sourceApi = `${enterpriseApiOrigin}/repos/gatewayapps/kamino`
+    const targetApi = `${enterpriseApiOrigin}/repos/gatewayapps/target-repo`
+    const writes = []
+    await context.route(`${sourceApi}/issues/123`, (route) => jsonResponse(route, { ...issues[0], body: longBody }))
+    await context.route(`${sourceApi}/issues/123/comments`, (route) => {
+      writes.push(route.request().postDataJSON())
+      return jsonResponse(route, {}, 201)
+    })
+    await context.route(`${targetApi}/issues/12`, (route) => jsonResponse(route, { number: 12, created_at: '2020-01-01T00:00:00Z' }))
+    await context.route(`${targetApi}/issues/456`, (route) =>
+      jsonResponse(route, { number: 456, created_at: new Date().toISOString(), html_url: newIssueUrl })
+    )
+    await context.route(`${enterpriseOrigin}${targetPath}/new?**`, (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `<script>location.replace("${targetPath}/new/choose")</script>`,
+    }))
+    await context.route(`${enterpriseOrigin}${targetPath}/new/choose`, (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `<main><a href="${targetPath}/new">Blank issue</a></main>`,
+    }))
+    await context.route(`${enterpriseOrigin}${targetPath}/new`, (route) => route.fulfill({
+      contentType: 'text/html',
+      body: '<main><form><label>Title <input name="issue[title]" autofocus></label><label>Description <textarea name="issue[body]"></textarea></label></form></main>',
+    }))
+    page = await context.newPage()
+    const editor = await openNativeCloneEditor(context, page, enterpriseOrigin)
+    await editor.getByRole('link', { name: 'Blank issue' }).click()
+    await expect(editor.getByLabel('Title')).toHaveValue(issues[0].title)
+    await expect(editor.getByLabel('Description')).toHaveValue(longBody)
+    expect(writes).toEqual([])
+
+    await editor.goto(oldIssueUrl)
+    await editor.getByRole('button', { name: 'Finish Kamino clone' }).click()
+    await expect(editor.getByText('This issue existed before', { exact: false })).toBeVisible()
+    expect(writes).toEqual([])
+
+    await editor.goto(newIssueUrl)
+    await expect(editor.getByRole('button', { name: 'Finish Kamino clone' })).toBeVisible()
+    expect(writes).toEqual([])
+    await editor.getByRole('button', { name: 'Finish Kamino clone' }).click()
+    await expect(editor.getByText('Kamino finished cloning this issue.')).toBeVisible()
+    expect(writes).toEqual([{ body: `Kamino cloned this issue to [gatewayapps/target-repo](${newIssueUrl})` }])
   })
 
   test('preserves source markdown when source attribution and blockquotes are disabled', async ({}, testInfo) => {

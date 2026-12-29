@@ -72,13 +72,16 @@ var kaminoTemplates = {
                   <h4 class="modal-title">Kamino - Confirm Clone</h4>
               </div>
               <div class="modal-body">
-                  <p class="confirmText">Are you sure you want to clone this issue to another repository? Choose whether to clone and close or clone and keep the original issue open.</p>
+                  <p class="confirmText"></p>
+                  <label><input type="checkbox" class="closeAfterEditing"> Close the original after creating the edited issue</label>
+                  <p class="cloneEditorError" role="alert" hidden></p>
               </div>
               <div class="modal-footer">
                   <button type="button" class="btn btn-primary cloneAndClose" style="margin-right:20px;"
                       data-dismiss="modal" data-repo="">Clone and Close</button>
                   <button type="button" class="btn btn-primary cloneAndKeepOpen" style="margin-right:20px;"
                       data-dismiss="modal" data-repo="">Just Clone</button>
+                  <button type="button" class="btn btn-primary editBeforeCloning">Edit before cloning</button>
                   <button type="button" class="btn btn-info noClone" data-dismiss="modal">Nevermind</button>
               </div>
           </div>
