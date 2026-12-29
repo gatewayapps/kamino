@@ -1,0 +1,17 @@
+{
+  "name": {
+    "en-US": "Kamino"
+  },
+  "summary": {
+    "en-US": "Clone GitHub issues across repositories, individually or in batches."
+  },
+  "categories": {
+    "firefox": ["web-development"]
+  },
+  "homepage": {
+    "en-US": "https://github.com/gatewayapps/kamino"
+  },
+  "version": {
+    "license": "GPL-3.0-only"
+  }
+}

@@ -68,7 +68,7 @@ Kamino stores your token and preferences in the browser's extension storage, whi
 
 ## Release automation
 
-Kamino can be packaged and uploaded to the Chrome Web Store from the command line or from a manual GitHub Actions workflow. The automation uses the Chrome Web Store API v2 documented at https://developer.chrome.com/docs/webstore/using-api.
+Kamino has manual GitHub Actions workflows for the Chrome Web Store and Mozilla Add-ons. Both use the version in `manifest.json`. Increase it before submitting an update to either store.
 
 ## Testing
 
@@ -133,17 +133,22 @@ node scripts/deploy-chrome-web-store.js --publish --deploy-percentage 25
 node scripts/deploy-chrome-web-store.js --dry-run
 ```
 
-### GitHub Actions publishing
+### Publish Chrome from GitHub Actions
 
-The `Publish Chrome Web Store` workflow is intentionally manual. Add these repository secrets:
+1. Open **Settings → Environments** in the repository and create `chrome-web-store`. Set **Deployment branches and tags** to your release branch if you want to restrict which refs can publish. You can also add required reviewers. [GitHub environment settings](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+2. Add `CWS_CLIENT_ID`, `CWS_CLIENT_SECRET`, and `CWS_REFRESH_TOKEN` as environment secrets. If local publishing already works, use the same credentials. To create them, enable the Chrome Web Store API in Google Cloud, configure the OAuth consent screen, and create a web OAuth client with `https://developers.google.com/oauthplayground` as an authorized redirect URI. In OAuth Playground, select **Use your own OAuth credentials** and authorize `https://www.googleapis.com/auth/chromewebstore` with a Google account that can publish Kamino. Exchange the authorization code and save the refresh token. [Chrome Web Store OAuth setup](https://developer.chrome.com/docs/webstore/using-api/#initial-setup)
+3. Add `CWS_PUBLISHER_ID` and `CWS_EXTENSION_ID` as environment variables. Find the publisher ID under **Publisher → Settings** in the Developer Dashboard. Kamino's extension ID is `ffdebockfdjileaojbbccofhgncmioaf`. [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole)
+4. Open **Actions → Publish Chrome Web Store → Run workflow** and select the release branch. The workflow tests and packages Kamino, uploads the ZIP to the store, and submits it for review when **publish** is selected. To upload a draft, clear **publish** and leave **staged** and **skip_review** off. You can submit that draft later from the Developer Dashboard.
 
-- `CWS_CLIENT_ID`
-- `CWS_CLIENT_SECRET`
-- `CWS_REFRESH_TOKEN`
-- `CWS_PUBLISHER_ID`
-- `CWS_EXTENSION_ID`
+If your OAuth consent screen is set to **External** and **Testing**, the refresh token for this scope expires after seven days. [Google refresh token expiration](https://developers.google.com/identity/protocols/oauth2#expiration)
 
-You can store `CWS_PUBLISHER_ID` and `CWS_EXTENSION_ID` as repository variables instead if preferred. The workflow runs tests, creates the zip artifact, uploads it to the Chrome Web Store, and optionally submits it for review.
+### Publish Firefox from GitHub Actions
+
+1. Sign in to the [Mozilla Add-ons Developer Hub](https://addons.mozilla.org/developers/) and create [AMO API credentials](https://addons.mozilla.org/developers/addon/api/key/). Use an account with publishing access if Kamino is already listed. The Firefox add-on ID is `kamino@gatewayapps.com`.
+2. Create a `firefox-add-ons` environment under **Settings → Environments** and add `AMO_JWT_ISSUER` and `AMO_JWT_SECRET` as environment secrets. You can restrict the deployment branch and require approval there.
+3. Once the workflow is on the default branch, open **Actions → Publish Firefox Add-on → Run workflow** and select your release branch. The workflow runs the tests, lints the Firefox package, and saves the ZIP as an artifact. With **publish** selected, it submits the package to the public Mozilla Add-ons channel. Also select **initial_listing** for the first public submission to include [Kamino's listing metadata](.github/firefox-listing.json).
+
+The publish job finishes after Mozilla accepts the submission. Check the Developer Hub for review and signing status. [Mozilla's web-ext signing reference](https://extensionworkshop.com/documentation/develop/web-ext-command-reference/#web-ext-sign)
 
 ## Contributors
 

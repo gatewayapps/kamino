@@ -1,0 +1,101 @@
+name: Publish Firefox Add-on
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Submit the package to Mozilla Add-ons for review and public listing
+        type: boolean
+        default: false
+      initial_listing:
+        description: Include listing metadata for the first public submission
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  WEB_EXT_VERSION: '10.10.0'
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Git Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: yarn
+      - name: Install Dependencies
+        run: yarn install --frozen-lockfile
+      - name: Jest Test
+        run: yarn test
+      - name: Install Playwright Browsers
+        run: yarn playwright install --with-deps chromium
+      - name: Extension Smoke Tests
+        run: xvfb-run --auto-servernum yarn test:e2e
+      - name: Package Firefox Extension
+        run: yarn build:firefox
+      - name: Validate Firefox Package
+        run: |
+          unzip -q dist/kamino-firefox-v*.zip -d "$RUNNER_TEMP/kamino-firefox"
+          npm exec --yes --ignore-scripts --package "web-ext@$WEB_EXT_VERSION" -- \
+            web-ext lint --no-config-discovery --source-dir "$RUNNER_TEMP/kamino-firefox"
+      - name: Upload Firefox Package
+        uses: actions/upload-artifact@v4
+        with:
+          name: kamino-firefox-extension
+          path: dist/kamino-firefox-v*.zip
+          if-no-files-found: error
+
+  publish:
+    if: ${{ inputs.publish }}
+    needs: package
+    runs-on: ubuntu-latest
+    environment: firefox-add-ons
+    concurrency:
+      group: firefox-add-ons
+      cancel-in-progress: false
+    steps:
+      - name: Git Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download Firefox Package
+        uses: actions/download-artifact@v4
+        with:
+          name: kamino-firefox-extension
+          path: ${{ runner.temp }}/kamino-firefox-package
+      - name: Prepare Firefox Submission
+        run: |
+          unzip -q "$RUNNER_TEMP"/kamino-firefox-package/kamino-firefox-v*.zip -d "$RUNNER_TEMP/kamino-firefox"
+          npm install --prefix "$RUNNER_TEMP/kamino-publish-tools" --ignore-scripts --no-audit --no-fund \
+            "web-ext@$WEB_EXT_VERSION"
+      - name: Submit to Mozilla Add-ons
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+          INITIAL_LISTING: ${{ inputs.initial_listing }}
+        run: |
+          : "${WEB_EXT_API_KEY:?Set AMO_JWT_ISSUER in the firefox-add-ons environment}"
+          : "${WEB_EXT_API_SECRET:?Set AMO_JWT_SECRET in the firefox-add-ons environment}"
+
+          args=()
+          if [[ "$INITIAL_LISTING" == "true" ]]; then
+            args+=(--amo-metadata .github/firefox-listing.json)
+          fi
+
+          "$RUNNER_TEMP/kamino-publish-tools/node_modules/.bin/web-ext" sign \
+            --source-dir "$RUNNER_TEMP/kamino-firefox" \
+            --artifacts-dir "$RUNNER_TEMP/kamino-firefox-signing" \
+            --channel listed --approval-timeout 0 --no-input --no-config-discovery \
+            "${args[@]}"
