@@ -142,6 +142,10 @@ node scripts/deploy-chrome-web-store.js --dry-run
 
 If your OAuth consent screen is set to **External** and **Testing**, the refresh token for this scope expires after seven days. [Google refresh token expiration](https://developers.google.com/identity/protocols/oauth2#expiration)
 
+If the workflow reports `invalid_grant`, generate a new refresh token in OAuth Playground using the same OAuth client ID and secret configured in GitHub. Replace `CWS_REFRESH_TOKEN` in the `chrome-web-store` environment and run the workflow again. This error occurs before the ZIP upload, so you can retry the same version for this failed run. [Google OAuth error reference](https://developers.google.com/identity/protocols/oauth2/web-server)
+
+If the workflow stops after reporting `Upload state: SUCCEEDED`, check the draft version in the Developer Dashboard and submit it there. `SUCCEEDED` confirms the ZIP upload. The review submission is a separate step. [Chrome Web Store publishing workflow](https://developer.chrome.com/docs/webstore/using-api/#publishing_workflow)
+
 ### Publish Firefox from GitHub Actions
 
 1. Sign in to the [Mozilla Add-ons Developer Hub](https://addons.mozilla.org/developers/) and create [AMO API credentials](https://addons.mozilla.org/developers/addon/api/key/). Use an account with publishing access if Kamino is already listed. The Firefox add-on ID is `kamino@gatewayapps.com`.

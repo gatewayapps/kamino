@@ -162,7 +162,7 @@ async function requestJson(url, options) {
 
     if (!response.ok) {
       const details = JSON.stringify(body, null, 2)
-      throw new Error(`${response.status} ${response.statusText}\n${details}`)
+      throw new Error(`${response.status} ${response.statusText}\n${details}`, { cause: body })
     }
 
     return body
@@ -182,6 +182,15 @@ async function getAccessToken(config) {
   const response = await requestJson(tokenUrl, {
     body,
     method: 'POST',
+  }).catch((error) => {
+    if (error.cause?.error === 'invalid_grant') {
+      throw new Error(
+        'Google rejected the Chrome Web Store refresh token (invalid_grant). Generate a new token with the OAuth client configured in CWS_CLIENT_ID and CWS_CLIENT_SECRET, then replace CWS_REFRESH_TOKEN.',
+        { cause: error }
+      )
+    }
+
+    throw new Error(`Chrome Web Store OAuth token exchange failed. ${error.message}`, { cause: error })
   })
 
   if (!response.access_token) {
@@ -230,9 +239,9 @@ function wait(milliseconds) {
 
 async function waitForUpload({ accessToken, config }) {
   for (let attempt = 1; attempt <= 12; attempt += 1) {
-    const status = await fetchStatus({ accessToken, config })
-    if (status.uploadState !== 'UPLOAD_IN_PROGRESS') {
-      return status
+    const { lastAsyncUploadState } = await fetchStatus({ accessToken, config })
+    if (lastAsyncUploadState !== 'IN_PROGRESS') {
+      return lastAsyncUploadState
     }
 
     console.log(`Upload still processing; checking again in 5s (${attempt}/12)`)
@@ -302,16 +311,13 @@ async function main() {
     console.log(`Uploaded version: ${upload.crxVersion}`)
   }
 
-  const uploadStatus =
-    upload.uploadState === 'UPLOAD_IN_PROGRESS'
+  const uploadState =
+    upload.uploadState === 'IN_PROGRESS'
       ? await waitForUpload({ accessToken, config })
-      : upload
+      : upload.uploadState
 
-  if (
-    uploadStatus.uploadState &&
-    uploadStatus.uploadState !== 'UPLOAD_COMPLETE'
-  ) {
-    throw new Error(`Upload did not complete: ${uploadStatus.uploadState}`)
+  if (uploadState !== 'SUCCEEDED') {
+    throw new Error(`Upload did not complete: ${uploadState ?? 'missing upload state'}`)
   }
 
   if (!options.publish) {
