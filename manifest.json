@@ -30,6 +30,8 @@
         "./lib/preventMentions.js",
         "./lib/labelOriginalIssue.js",
         "./template.js",
+        "./lib/singleIssueClone.js",
+        "./lib/cloneEditorPage.js",
         "./app.js"
       ],
       "css": ["./css/style.css"],

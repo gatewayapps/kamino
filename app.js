@@ -107,6 +107,33 @@ function initializeExtension() {
     await getGithubIssue($('.cloneAndKeepOpen').attr('data-repo'), false)
   })
 
+  modal.find('.editBeforeCloning').click(async () => {
+    const buttons = modal.find('button')
+    const message = modal.find('.cloneEditorError')
+    const repo = modal.find('.cloneAndKeepOpen').attr('data-repo')
+    const closeOriginal = modal.find('.closeAfterEditing').prop('checked')
+    buttons.prop('disabled', true)
+    message.prop('hidden', true)
+
+    try {
+      const draft = await prepareCloneEditor(repo)
+      const result = await chrome.runtime.sendMessage({
+        action: 'openCloneEditor',
+        ...draft,
+        repo,
+        closeOriginal,
+      })
+      if (result?.error) {
+        throw new Error(result.error)
+      }
+      toggleModal(false)
+    } catch (error) {
+      message.text(error.message || 'Kamino could not prepare the issue editor.').prop('hidden', false)
+    } finally {
+      buttons.prop('disabled', false)
+    }
+  })
+
   $('.close').click(() => {
     toggleModal(false)
   })
@@ -287,211 +314,139 @@ function searchRepositories(searchTerm) {
 }
 
 async function getGithubIssue(repo, closeOriginal) {
-  const { currentRepo, error, githubApiUrl: currentGithubApiUrl, issueNumber, organization } = populateUrlMetadata(
-    document.location.href
-  )
-
-  if (error) {
+  const source = populateUrlMetadata(document.location.href)
+  if (source.error) {
     return
   }
 
-  githubApiUrl = currentGithubApiUrl
-
   const repoName = repo.split('/')[1]
+  const destRepoUrl = `${source.githubApiUrl}repos/${repo}`
 
-  // Make the assumption that if users are using Kamino, then enable issues for the repo.
-  // Otherwise Kamino will not function
-  await ajaxRequest('PATCH', { has_issues: true, name: repoName }, `${githubApiUrl}repos/${repo}`)
+  // The direct clone flow enables issues in the destination repository if needed.
+  await ajaxRequest('PATCH', { has_issues: true, name: repoName }, destRepoUrl)
 
-  const issue = await ajaxRequest(
-    'GET',
-    '',
-    `${githubApiUrl}repos/${organization}/${currentRepo}/issues/${issueNumber}`
-  )
+  const [{ data: oldIssue }, options] = await Promise.all([
+    fetchSourceIssue(source),
+    getSyncStorage(singleIssueCloneOptions()),
+  ])
+  const newIssue = {
+    title: oldIssue.title,
+    body: createClonedIssueBody(oldIssue, `${source.organization}/${source.currentRepo}#${source.issueNumber}`, options),
+    labels: oldIssue.labels,
+  }
+  const response = await ajaxRequest('POST', newIssue, `${destRepoUrl}/issues`)
+  await completeSingleIssueClone(ajaxRequest, source, repo, response.data, closeOriginal, options)
+  goToIssueList(repo, response.data.number, source.organization, source.currentRepo)
+}
 
-  await createGithubIssue(repo, issue.data, closeOriginal)
+function fetchSourceIssue(source) {
+  const repoUrl = `${source.githubApiUrl}repos/${source.organization}/${source.currentRepo}`
+  return ajaxRequest('GET', undefined, `${repoUrl}/issues/${source.issueNumber}`)
+}
+
+async function prepareCloneEditor(repo) {
+  const source = populateUrlMetadata(document.location.href)
+  const target = repoList.find((item) => item.full_name === repo)
+  if (target?.has_issues === false) {
+    throw new Error('Enable Issues in the destination repository before opening its issue editor.')
+  }
+
+  const [{ data: issue }, options] = await Promise.all([
+    fetchSourceIssue(source),
+    getSyncStorage(singleIssueCloneOptions()),
+  ])
+  const body = createClonedIssueBody(issue, `${source.organization}/${source.currentRepo}#${source.issueNumber}`, options)
+  const metadata = await getCloneEditorMetadata(source, target, repo, issue)
+  return { sourceUrl: source.url, title: issue.title, body, metadata }
+}
+
+async function getCloneEditorMetadata(source, target, repo, issue) {
+  const permissions = target?.permissions
+  if (permissions && !permissions.admin && !permissions.maintain && !permissions.push && !permissions.triage) {
+    return {}
+  }
+
+  const repoUrl = `${source.githubApiUrl}repos/${repo}`
+  const getOptional = async (url, data) => {
+    try {
+      return await ajaxRequest(data ? 'POST' : 'GET', data, url, { retryLimit: 0, timeout: 5000 })
+    } catch {
+      return undefined
+    }
+  }
+  const labels = (issue.labels ?? [])
+    .map((label) => typeof label === 'string' ? label : label.name)
+    .filter((name) => name && !name.includes(','))
+  const assignees = (issue.assignees ?? []).map((user) => user.login)
+  const [availableLabels, availableAssignees, milestone, projects] = await Promise.all([
+    Promise.all(labels.map(async (name) => {
+      const label = await getOptional(`${repoUrl}/labels/${encodeURIComponent(name)}`)
+      return label?.data?.name
+    })),
+    Promise.all(assignees.map(async (login) => {
+      const result = await getOptional(`${repoUrl}/assignees/${encodeURIComponent(login)}`)
+      return result?.header.status === 204 ? login : undefined
+    })),
+    findCloneEditorMilestone(getOptional, repoUrl, issue.milestone?.title),
+    getCloneEditorProjects(getOptional, source, issue.node_id),
+  ])
+  return {
+    labels: availableLabels.filter(Boolean).join(','),
+    assignees: availableAssignees.filter(Boolean).join(','),
+    milestone,
+    projects: projects.join(','),
+  }
+}
+
+async function findCloneEditorMilestone(getOptional, repoUrl, title) {
+  if (!title) {
+    return
+  }
+
+  for (let page = 1; ; page += 1) {
+    const result = await getOptional(`${repoUrl}/milestones?state=open&per_page=100&page=${page}`)
+    const match = result?.data?.find?.((milestone) => milestone.title === title)
+    if (match || !result?.header.getResponseHeader('Link')?.includes('rel="next"')) {
+      return match?.title
+    }
+  }
+}
+
+async function getCloneEditorProjects(getOptional, source, issueId) {
+  if (!issueId) {
+    return []
+  }
+
+  const graphqlUrl = source.githubOrigin === 'https://github.com'
+    ? 'https://api.github.com/graphql'
+    : `${source.githubOrigin}/api/graphql`
+  const result = await getOptional(graphqlUrl, {
+    query: `query ($id: ID!) {
+      node(id: $id) {
+        ... on Issue {
+          projectItems(first: 100, includeArchived: false) {
+            nodes { project { url closed viewerCanUpdate } }
+          }
+        }
+      }
+    }`,
+    variables: { id: issueId },
+  })
+
+  return (result?.data?.data?.node?.projectItems?.nodes ?? []).flatMap(({ project }) => {
+    if (!project?.viewerCanUpdate || project.closed) {
+      return []
+    }
+    const url = new URL(project.url)
+    const match = url.pathname.match(/^\/(?:orgs|users)\/([^/]+)\/projects\/(\d+)\/?$/)
+    return url.origin === source.githubOrigin && match ? [`${match[1]}/${match[2]}`] : []
+  })
 }
 
 function getSyncStorage(defaults) {
   return new Promise((resolve) => {
     chrome.storage.sync.get(defaults, resolve)
   })
-}
-
-function getDatePart(timestamp) {
-  return timestamp ? timestamp.split('T')[0] : ''
-}
-
-function applyCloneTextOptions(text, options) {
-  let updatedText = text
-
-  if (options.preventMentions) {
-    updatedText = preventMentions(updatedText)
-  }
-
-  if (options.preventReferences) {
-    updatedText = preventReferences(updatedText)
-  }
-
-  return updatedText
-}
-
-function formatClonedBody(body, options) {
-  if (!body) {
-    return ''
-  }
-
-  return options.addBlockquote ? addBlockQuote(body) : body
-}
-
-function createClonedIssueBody(oldIssue, sourceIssueReference, options) {
-  const clonedBody = formatClonedBody(oldIssue.body, options)
-
-  if (!options.addBlockquote) {
-    return applyCloneTextOptions(clonedBody, options)
-  }
-
-  const createdAt = getDatePart(oldIssue.created_at)
-  const attribution = `**[<img src="https://avatars.githubusercontent.com/u/${oldIssue.user.id}?s=17&v=4" width="17" height="17"> ${oldIssue.user.login}](${oldIssue.user.html_url})** cloned issue [${sourceIssueReference}](${oldIssue.html_url}) on ${createdAt}:`
-  const newIssueBody = `${attribution}${clonedBody ? ` \n\n${clonedBody}` : ''}`
-
-  return applyCloneTextOptions(newIssueBody, options)
-}
-
-function createClonedCommentBody(comment, options) {
-  const clonedBody = formatClonedBody(comment.body, options)
-
-  if (!options.addBlockquote) {
-    return applyCloneTextOptions(clonedBody, options)
-  }
-
-  const createdAt = getDatePart(comment.created_at)
-  const attribution = `**[<img src="https://avatars.githubusercontent.com/u/${comment.user.id}?s=17&v=4" width="17" height="17"> ${comment.user.login}](${comment.user.html_url})** [commented](${comment.html_url}) on ${createdAt}:`
-  const newCommentBody = `${attribution}${clonedBody ? ` \n\n${clonedBody}` : ''}`
-
-  return applyCloneTextOptions(newCommentBody, options)
-}
-
-async function createGithubIssue(repo, oldIssue, closeOriginal) {
-  const { currentRepo, error, githubApiUrl: currentGithubApiUrl, issueNumber, organization } = populateUrlMetadata(
-    document.location.href
-  )
-
-  if (error) {
-    return
-  }
-
-  githubApiUrl = currentGithubApiUrl
-
-  const options = await getSyncStorage({
-    addBlockquote: true,
-    labelOriginalOnClone: false,
-    originalIssueLabel: '',
-    preventMentions: false,
-    preventReferences: false,
-  })
-
-  const newIssue = {
-    title: oldIssue.title,
-    body: createClonedIssueBody(oldIssue, `${organization}/${currentRepo}#${issueNumber}`, options),
-    labels: oldIssue.labels,
-  }
-  const response = await ajaxRequest('POST', newIssue, `${githubApiUrl}repos/${repo}/issues`)
-  const sourceRepoUrl = `${currentGithubApiUrl}repos/${organization}/${currentRepo}`
-  await cloneOldIssueComments(
-    response.data.number,
-    repo,
-    `${sourceRepoUrl}/issues/${issueNumber}/comments?per_page=100`
-  )
-
-  await labelOriginalIssue(ajaxRequest, sourceRepoUrl, issueNumber, options)
-  await commentOnIssue(repo, response.data, closeOriginal)
-
-  return response
-}
-
-async function cloneOldIssueComments(newIssue, repo, url) {
-  const options = await getSyncStorage({
-    addBlockquote: true,
-    cloneComments: false,
-    preventMentions: false,
-    preventReferences: false,
-  })
-
-  if (!options.cloneComments) {
-    return null
-  }
-
-  const response = await ajaxRequest('GET', '', url)
-
-  if (!response || !response.data || response.data.length === 0) {
-    return response
-  }
-
-  for (const current of response.data) {
-    const comment = {
-      body: createClonedCommentBody(current, options),
-    }
-
-    await ajaxRequest('POST', comment, `${githubApiUrl}repos/${repo}/issues/${newIssue}/comments`)
-  }
-
-  return response
-}
-
-async function closeGithubIssue() {
-  const issueToClose = {
-    state: 'closed',
-  }
-
-  const { currentRepo, error, githubApiUrl: currentGithubApiUrl, issueNumber, organization } = populateUrlMetadata(
-    document.location.href
-  )
-
-  if (error) {
-    return
-  }
-
-  githubApiUrl = currentGithubApiUrl
-
-  await ajaxRequest('PATCH', issueToClose, `${githubApiUrl}repos/${organization}/${currentRepo}/issues/${issueNumber}`)
-}
-
-async function commentOnIssue(repo, newIssue, closeOriginal) {
-  const {
-    currentRepo,
-    error,
-    githubApiUrl: currentGithubApiUrl,
-    issueNumber,
-    organization,
-  } = populateUrlMetadata(document.location.href)
-
-  if (error) {
-    return
-  }
-
-  githubApiUrl = currentGithubApiUrl
-
-  const newIssueLink = `[${repo}](${newIssue.html_url})`
-  const comment = {
-    body: closeOriginal
-      ? `Kamino closed and cloned this issue to ${newIssueLink}`
-      : `Kamino cloned this issue to ${newIssueLink}`,
-  }
-
-  const item = await getSyncStorage({
-    disableCommentsOnOriginal: false,
-  })
-
-  if (!item.disableCommentsOnOriginal) {
-    await ajaxRequest('POST', comment, `${githubApiUrl}repos/${organization}/${currentRepo}/issues/${issueNumber}/comments`)
-  }
-
-  if (closeOriginal) {
-    await closeGithubIssue()
-  }
-
-  goToIssueList(repo, newIssue.number, organization, currentRepo)
 }
 
 function goToIssueList(repo, issueNumber, org, oldRepo) {
@@ -634,8 +589,10 @@ function itemClick(repo) {
   $('.cloneAndClose').attr('data-repo', repo)
   $('.cloneAndKeepOpen').attr('data-repo', repo)
   $('.confirmText').text(
-    `Are you sure you want to clone this issue to ${repo}? Choose whether to clone and close or clone and keep the original issue open.`
+    `Clone this issue to ${repo}, or open GitHub’s issue editor to make changes first.`
   )
+  $('#kaminoModal .closeAfterEditing').prop('checked', false)
+  $('#kaminoModal .cloneEditorError').prop('hidden', true)
   toggleModal(true)
 }
 

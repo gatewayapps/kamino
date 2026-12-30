@@ -1,5 +1,13 @@
 if (typeof importScripts === 'function') {
-  importScripts('lib/populateUrlMetadata.js')
+  importScripts(
+    'lib/populateUrlMetadata.js',
+    'lib/addBlockQuote.js',
+    'lib/preventReferences.js',
+    'lib/preventMentions.js',
+    'lib/labelOriginalIssue.js',
+    'lib/singleIssueClone.js',
+    'lib/cloneEditorBackground.js'
+  )
 }
 
 const backgroundApi = globalThis.browser ?? globalThis.chrome
@@ -29,6 +37,8 @@ backgroundApi.webNavigation.onHistoryStateUpdated.addListener(async (details) =>
         'lib/preventReferences.js',
         'lib/preventMentions.js',
         'lib/labelOriginalIssue.js',
+        'lib/singleIssueClone.js',
+        'lib/cloneEditorPage.js',
         'batch.js',
         'app.js',
       ],
@@ -48,7 +58,7 @@ chrome.runtime.onInstalled.addListener((details) => {
   }
 })
 
-async function finishCloning(request, sourceTab) {
+async function finishCloning(request, sourceTab, editorTab) {
   const githubOrigin = request.githubOrigin || 'https://github.com'
   const { goToList, createTab, filters } = await backgroundApi.storage.sync.get({
     goToList: false,
@@ -57,13 +67,13 @@ async function finishCloning(request, sourceTab) {
   })
   const returnToSource = goToList && sourceTab?.id !== undefined
 
-  if (!returnToSource && !createTab) {
+  if (!returnToSource && (!createTab || editorTab)) {
     return
   }
 
   await new Promise((resolve) => setTimeout(resolve, 1000))
 
-  if (createTab) {
+  if (createTab && !editorTab) {
     await backgroundApi.tabs.create({
       url: `${githubOrigin}/${request.repo}/issues/${request.issueNumber}`,
       active: !returnToSource,
@@ -87,11 +97,22 @@ async function finishCloning(request, sourceTab) {
 }
 
 backgroundApi.runtime.onMessage.addListener((request, sender, sendResponse) => {
-  const action =
-    request.action === 'goToOptions'
-      ? backgroundApi.tabs.create({ url: backgroundApi.runtime.getURL('options.html') })
-      : finishCloning(request, sender.tab)
+  let action
+  if (request.action?.startsWith('cloneEditor') || request.action === 'openCloneEditor') {
+    action = handleCloneEditorMessage(request, sender)
+  } else if (request.action === 'goToOptions') {
+    action = backgroundApi.tabs.create({ url: backgroundApi.runtime.getURL('options.html') })
+  } else {
+    action = finishCloning(request, sender.tab)
+  }
 
-  action.catch((error) => console.error(error)).finally(() => sendResponse())
+  action.then(sendResponse, (error) => {
+    console.error(error)
+    sendResponse({ error: 'Kamino could not complete the requested action.' })
+  })
   return true
+})
+
+backgroundApi.tabs.onRemoved.addListener((tabId) => {
+  backgroundApi.storage.session.remove(cloneEditorKey(tabId)).catch(console.error)
 })

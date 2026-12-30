@@ -184,7 +184,16 @@ function main() {
 
   if (isFirefox) {
     manifest.background = {
-      scripts: ['lib/populateUrlMetadata.js', manifest.background.service_worker],
+      scripts: [
+        'lib/populateUrlMetadata.js',
+        'lib/addBlockQuote.js',
+        'lib/preventReferences.js',
+        'lib/preventMentions.js',
+        'lib/labelOriginalIssue.js',
+        'lib/singleIssueClone.js',
+        'lib/cloneEditorBackground.js',
+        manifest.background.service_worker,
+      ],
     }
     manifest.permissions = manifest.permissions.filter((permission) => permission !== 'background')
     manifest.browser_specific_settings = {
